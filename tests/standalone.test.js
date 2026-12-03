@@ -73,7 +73,7 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
 
   const boot1 = await engine.request('/api/bootstrap', { method: 'GET' });
   assert.equal(boot1.aiStatus.configured, true);
-  assert.equal(boot1.aiStatus.model, 'gemini-3.8-flash');
+  assert.equal(boot1.aiStatus.model, 'gemini-3-flash-preview');
   assert.equal(boot1.activeEquipment.machine.name, 'Bezzera Luce S PID');
   assert.equal(boot1.activeEquipment.grinder.name, 'DF54');
   assert.equal(boot1.calibration.statusText, 'Kalibrierung läuft...');
@@ -129,6 +129,32 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
   });
   assert.equal(ref.bean.ref_in_g, 18.2);
 
+  // Zweiten schlechteren Shot speichern & prüfen, dass best_shot weiterhin der 5★-Shot ist
+  await engine.request('/api/shots', {
+    method: 'POST',
+    body: {
+      bean_id: created.bean.id,
+      in_g: 18,
+      out_g: 36,
+      time_s: 36,
+      temp_c: 93,
+      grind_setting: '13.5',
+      stars: 2,
+      taste_slider: -0.5,
+      notes: 'Channeling / Spritzt',
+    },
+  });
+
+  const beanShotsRes = await engine.request(`/api/shots?bean_id=${created.bean.id}&limit=200`, {
+    method: 'GET',
+  });
+  assert.equal(beanShotsRes.shots.length, 2);
+  assert.equal(beanShotsRes.shots[0].notes, 'Channeling / Spritzt');
+
+  const boot3 = await engine.request('/api/bootstrap', { method: 'GET' });
+  assert.equal(boot3.beans[0].best_shot.stars, 5);
+  assert.equal(boot3.beans[0].best_shot.grind_setting, '14.5');
+
   // KI-Barista Aufruf
   const ai = await engine.request('/api/ai/barista', {
     method: 'POST',
@@ -141,6 +167,7 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
       grind_setting: '15',
       stars: 3,
       taste_slider: -0.5,
+      notes: 'Wässrig / Dünn',
     },
   });
   assert.match(ai.analysis.command, /feiner/);
@@ -149,7 +176,7 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
   const exported = await engine.request('/api/backup', { method: 'GET' });
   assert.equal(exported.version, 1);
   assert.equal(exported.data.beans.length, 1);
-  assert.equal(exported.data.shots.length, 1);
+  assert.equal(exported.data.shots.length, 2);
 
   // Lösche Bohne testweise und stelle sie per Backup wieder her
   await engine.request(`/api/beans/${created.bean.id}`, { method: 'DELETE' });

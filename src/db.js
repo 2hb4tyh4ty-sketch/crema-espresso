@@ -256,11 +256,21 @@ function createDatabase(customDbPath) {
         .prepare('SELECT id, score, comment, created_at FROM bean_ratings WHERE bean_id = ? ORDER BY id DESC LIMIT 10')
         .all(bean.id)
     );
+    const bestShotRow = db
+      .prepare(`
+        SELECT id, in_g, out_g, time_s, temp_c, grind_setting, stars, taste_slider, notes, created_at
+        FROM shots
+        WHERE bean_id = ?
+        ORDER BY stars DESC, ABS(taste_slider) ASC, id DESC
+        LIMIT 1
+      `)
+      .get(bean.id);
     return {
       ...bean,
       rating_count: stats.rating_count || 0,
       avg_rating: stats.avg_rating !== null ? stats.avg_rating : bean.rating,
       shot_count: shotCount || 0,
+      best_shot: normalizeRow(bestShotRow),
       ratings,
     };
   }

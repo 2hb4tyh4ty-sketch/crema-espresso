@@ -14,10 +14,11 @@
     },
     latestShot: null,
     recentShots: [],
-    aiStatus: { configured: false, source: null, maskedKey: null, model: 'gemini-3.8-flash' },
+    aiStatus: { configured: false, source: null, maskedKey: null, model: 'gemini-3-flash-preview' },
 
     shotStars: 3,
     tasteSlider: 0,
+    selectedSymptoms: new Set(),
     lastAiSuggestedParams: null,
 
     timerRunning: false,
@@ -25,9 +26,13 @@
     timerInterval: null,
 
     beanFormRating: null,
-    openRatingBeanId: null,
     pendingScanFullDataUrl: '',
     pendingBeanThumbDataUrl: '',
+
+    // Bohnen-Detailansicht & gerankte Extraktionen
+    selectedBeanDetailId: null,
+    detailShots: [],
+    detailSort: 'taste', // 'taste' | 'date'
   };
 
   const $ = (id) => document.getElementById(id);
@@ -116,6 +121,49 @@
     document.querySelectorAll('.tab-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.tab === tabName);
     });
+    if (tabName !== 'beans') {
+      closeBeanDetail(false);
+    }
+  }
+
+  // --- Hilfsfunktionen: Röstalter, Datum, Geschmacks-Ranking ---
+  function getRoastAgeInfo(roastDate) {
+    if (!roastDate) return null;
+    const parsed = new Date(`${roastDate}T00:00:00`);
+    if (Number.isNaN(parsed.getTime())) return null;
+    const diffDays = Math.floor((Date.now() - parsed.getTime()) / (1000 * 60 * 60 * 24));
+    if (diffDays < 0) return { days: diffDays, short: roastDate, badge: `Röstung ${roastDate}`, cls: '' };
+    if (diffDays === 0) return { days: 0, short: 'Heute geröstet', badge: 'Heute geröstet · Sehr frisch', cls: 'fresh-warn' };
+    if (diffDays < 5) return { days: diffDays, short: `vor ${diffDays} T.`, badge: `${diffDays} Tage · Sehr frisch (viel CO₂)`, cls: 'fresh-warn' };
+    if (diffDays <= 45) return { days: diffDays, short: `vor ${diffDays} T.`, badge: `${diffDays} Tage · Optimal gereift`, cls: 'fresh-ok' };
+    return { days: diffDays, short: `vor ${diffDays} T.`, badge: `${diffDays} Tage · Ältere Röstung`, cls: '' };
+  }
+
+  function formatShotDate(isoStr) {
+    if (!isoStr) return '';
+    const d = new Date(isoStr.includes('T') ? isoStr : `${isoStr.replace(' ', 'T')}Z`);
+    if (Number.isNaN(d.getTime())) return '';
+    return d.toLocaleDateString('de-DE', {
+      day: '2-digit',
+      month: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    });
+  }
+
+  function rankShotsByTaste(shots) {
+    return [...shots].sort((a, b) => {
+      const starDiff = Number(b.stars || 0) - Number(a.stars || 0);
+      if (starDiff !== 0) return starDiff;
+      const balDiff = Math.abs(Number(a.taste_slider || 0)) - Math.abs(Number(b.taste_slider || 0));
+      if (Math.abs(balDiff) > 0.0001) return balDiff;
+      return Number(b.id || 0) - Number(a.id || 0);
+    });
+  }
+
+  function renderStarsText(stars) {
+    const n = Math.max(1, Math.min(5, Math.round(Number(stars || 0))));
+    return '★'.repeat(n) + '☆'.repeat(5 - n);
   }
 
   // --- Header & KI Status ---
@@ -152,12 +200,15 @@
     }
   }
 
-  // --- Brew Ratio & Bean Selection ---
+  // --- Live Ratio, Flussrate & Bohnenauswahl ---
   function updateLiveShotMetrics() {
     const inG = Number($('shot-in').value);
     const outG = Number($('shot-out').value);
+    const timeS = Number($('shot-time').value);
     $('live-ratio-text').textContent =
       inG > 0 && outG > 0 ? `1:${(outG / inG).toFixed(1)}` : '—';
+    $('live-flow-text').textContent =
+      outG > 0 && timeS > 0 ? `${(outG / timeS).toFixed(1)} g/s` : '—';
   }
 
   function renderBeanSelectDropdown() {
@@ -193,16 +244,19 @@
     const beanId = Number($('shot-bean-select').value);
     const bean = state.beans.find((b) => b.id === beanId);
     const banner = $('shot-reference-banner');
+    const rankingBtn = $('btn-open-selected-bean-ranking');
+
+    rankingBtn.classList.toggle('hidden', !bean);
 
     if (bean && bean.ref_in_g !== null) {
       banner.classList.remove('hidden');
-      $('shot-reference-summary').textContent = `${bean.ref_in_g}g → ${bean.ref_out_g}g · ${bean.ref_time_s}s · ${bean.ref_temp_c}°C · Mahlgrad ${bean.ref_grind}`;
+      $('shot-reference-summary').textContent = `${bean.ref_in_g}g → ${bean.ref_out_g}g · ${bean.ref_time_s}s · ${bean.ref_temp_c}°C · MG ${bean.ref_grind}`;
     } else {
       banner.classList.add('hidden');
     }
   }
 
-  // WICHTIG: Zwingendes Vorausfüllen der exakten Parameter des vorherigen Bezugs beim Laden
+  // Zwingendes Vorausfüllen der exakten Parameter des vorherigen Bezugs beim Laden
   function hydrateShotMaskFromLatest(latestShot) {
     if (latestShot) {
       $('shot-in').value = latestShot.in_g;
@@ -214,15 +268,14 @@
       if (latestShot.bean_id && state.beans.some((b) => b.id === latestShot.bean_id)) {
         $('shot-bean-select').value = String(latestShot.bean_id);
       }
-      $('shot-prefill-badge').textContent = `Vom letzten Bezug (#${latestShot.id})`;
+      $('shot-prefill-badge').textContent = `Bezug · Vom letzten Shot (#${latestShot.id})`;
     } else {
-      // Standardwerte für 18g Sieb vor dem allerersten Bezug
       $('shot-in').value = 18;
       $('shot-out').value = 36;
       $('shot-time').value = 28;
       $('shot-temp').value = 93;
       $('shot-grind').value = '15';
-      $('shot-prefill-badge').textContent = '18g Sieb Startwerte';
+      $('shot-prefill-badge').textContent = 'Bezug · 18g Sieb Startwerte';
     }
 
     updateLiveShotMetrics();
@@ -230,7 +283,7 @@
     updatePerfectRecipeButtonState();
   }
 
-  // --- Sterne & Sauer-Neutral-Bitter Slider ---
+  // --- Sterne, Sauer-Neutral-Bitter Slider & Beobachtungs-Chips ---
   function setShotStars(stars) {
     state.shotStars = Math.max(1, Math.min(5, Number(stars)));
     document.querySelectorAll('#shot-stars-group .star-btn').forEach((btn) => {
@@ -243,13 +296,13 @@
     const v = Number(val);
     const pct = Math.round(Math.abs(v) * 100);
     if (Math.abs(v) <= 0.12) {
-      return { text: 'Neutral (Ausgewogen)', cls: '' };
+      return { text: 'Ausgewogen', cls: '' };
     }
     if (v < 0) {
-      return { text: v <= -0.5 ? `Deutlich sauer (${pct}%)` : `Etwas sauer (${pct}%)`, cls: 'sour' };
+      return { text: v <= -0.5 ? `Deutlich sauer (${pct}%)` : `Leicht sauer (${pct}%)`, cls: 'sour' };
     }
     return {
-      text: v >= 0.5 ? `Deutlich bitter (${pct}%)` : `Etwas bitter (${pct}%)`,
+      text: v >= 0.5 ? `Deutlich bitter (${pct}%)` : `Leicht bitter (${pct}%)`,
       cls: 'bitter',
     };
   }
@@ -265,6 +318,13 @@
     updatePerfectRecipeButtonState();
   }
 
+  function clearSymptoms() {
+    state.selectedSymptoms.clear();
+    document.querySelectorAll('#shot-symptom-chips .symptom-chip').forEach((chip) => {
+      chip.classList.remove('active');
+    });
+  }
+
   function updatePerfectRecipeButtonState() {
     const isFiveStars = state.shotStars === 5;
     const isNeutral = Math.abs(state.tasteSlider) <= 0.12;
@@ -273,13 +333,13 @@
     const btn = $('btn-save-reference-recipe');
     if (isFiveStars && isNeutral && hasBean) {
       btn.disabled = false;
-      btn.textContent = '★ Perfektes Rezept für diese Bohne speichern';
+      btn.textContent = '★ Als Referenz speichern';
     } else if (isFiveStars && isNeutral && !hasBean) {
       btn.disabled = true;
-      btn.textContent = '★ Rezept speichern (bitte oben Bohne wählen)';
+      btn.textContent = '★ Bohne wählen';
     } else {
       btn.disabled = true;
-      btn.textContent = '★ Rezept speichern (ab 5★ & Neutral)';
+      btn.textContent = '★ Referenz (5★ & Neutral)';
     }
   }
 
@@ -292,11 +352,12 @@
       state.timerRunning = true;
       state.timerStartMs = performance.now();
       btn.classList.add('running');
-      label.textContent = 'Stopp (0.0s)';
+      label.textContent = '0.0s · Stopp';
       state.timerInterval = setInterval(() => {
         const elapsed = ((performance.now() - state.timerStartMs) / 1000).toFixed(1);
         $('shot-time').value = elapsed;
-        label.textContent = `Stopp (${elapsed}s)`;
+        label.textContent = `${elapsed}s · Stopp`;
+        updateLiveShotMetrics();
       }, 100);
     } else {
       clearInterval(state.timerInterval);
@@ -307,7 +368,8 @@
       );
       $('shot-time').value = finalSec;
       btn.classList.remove('running');
-      label.textContent = 'Stoppuhr starten';
+      label.textContent = 'Stoppuhr';
+      updateLiveShotMetrics();
     }
   }
 
@@ -323,6 +385,7 @@
       grind_setting: $('shot-grind').value.trim(),
       stars: state.shotStars,
       taste_slider: state.tasteSlider,
+      notes: Array.from(state.selectedSymptoms).join(', '),
     };
   }
 
@@ -330,15 +393,36 @@
     if (!analysis) return;
     const card = $('ai-barista-result-card');
     card.classList.remove('hidden');
-    $('ai-extraction-state').textContent = analysis.extraction_state || '';
+    $('ai-extraction-state').textContent = analysis.extraction_state || 'Analyse';
     $('ai-command-text').textContent = analysis.command || '—';
     $('ai-diagnosis-text').textContent = analysis.diagnosis || '';
 
+    const effectEl = $('ai-effect-text');
+    if (analysis.expected_effect) {
+      effectEl.textContent = `→ ${analysis.expected_effect}`;
+      effectEl.classList.remove('hidden');
+    } else {
+      effectEl.classList.add('hidden');
+    }
+
     const sp = analysis.suggested_params;
+    const changed = String(analysis.changed_param || '').toLowerCase();
     if (sp) {
       state.lastAiSuggestedParams = sp;
       $('ai-suggested-strip').classList.remove('hidden');
-      $('ai-suggested-metrics').textContent = `${sp.in_g}g → ${sp.out_g}g · ${sp.time_s}s · ${sp.temp_c}°C · Mahlgrad ${sp.grind_setting}`;
+      const chips = [
+        { key: 'in', label: `In ${sp.in_g}g` },
+        { key: 'out', label: `Out ${sp.out_g}g` },
+        { key: 'time', label: `Ziel ~${sp.time_s}s` },
+        { key: 'grind', label: `MG ${sp.grind_setting}` },
+        { key: 'temp', label: `${sp.temp_c}°C` },
+      ];
+      $('ai-suggested-metrics').innerHTML = chips
+        .map(
+          (c) =>
+            `<span class="metric-chip ${c.key === changed ? 'changed' : ''}">${escapeHtml(c.label)}</span>`
+        )
+        .join('');
     } else {
       state.lastAiSuggestedParams = null;
       $('ai-suggested-strip').classList.add('hidden');
@@ -372,12 +456,13 @@
       state.recentShots = saved.recentShots;
       state.beans = saved.beans;
 
+      clearSymptoms();
       hydrateShotMaskFromLatest(state.latestShot);
       renderShotsHistory();
       renderBeansList();
 
       if (runAi) {
-        btnMain.textContent = 'KI-Barista wertet aus…';
+        btnMain.textContent = 'KI-Barista analysiert…';
         const aiRes = await api('/api/ai/barista', {
           method: 'POST',
           body: { ...payload, shot_id: savedShot.id },
@@ -426,6 +511,17 @@
     }
   }
 
+  function loadShotIntoBrewMask(shot) {
+    if (!shot) return;
+    hydrateShotMaskFromLatest(shot);
+    setShotStars(shot.stars);
+    setTasteSlider(shot.taste_slider);
+    $('shot-prefill-badge').textContent = `Bezug · Geladen (#${shot.id})`;
+    switchTab('shot');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    showToast('Parameter in Bezug geladen.', 'info');
+  }
+
   function renderShotsHistory() {
     const list = $('shots-history-list');
     $('shots-count-label').textContent = `${state.recentShots.length}`;
@@ -449,15 +545,15 @@
               <span class="mono muted-sm">${s.stars}★ · ${escapeHtml(sliderInfo.text)}</span>
             </div>
             <div class="mono muted-sm" style="margin-top:4px;">
-              ${s.in_g}g → ${s.out_g}g · ${s.time_s}s · ${s.temp_c}°C · Mahlgrad ${escapeHtml(s.grind_setting)}
+              ${s.in_g}g → ${s.out_g}g · ${s.time_s}s · ${s.temp_c}°C · MG ${escapeHtml(s.grind_setting)}
             </div>
             ${
               s.ai_command
-                ? `<div style="margin-top:5px;color:var(--accent);font-size:0.78rem;">→ ${escapeHtml(s.ai_command)}</div>`
+                ? `<div class="shot-ai-line" style="margin-top:5px;">→ ${escapeHtml(s.ai_command)}</div>`
                 : ''
             }
-            <div class="bean-sub-actions" style="margin-top:8px;">
-              <button type="button" class="link-action" data-load-shot="${s.id}">Oben eintragen</button>
+            <div class="bean-sub-actions" style="margin-top:6px;">
+              <button type="button" class="text-btn" data-load-shot="${s.id}">Laden</button>
               <button type="button" class="muted-btn" data-delete-shot="${s.id}">Löschen</button>
             </div>
           </div>
@@ -466,7 +562,7 @@
       .join('');
   }
 
-  // --- Phase 1: Kalibrierung & Bohnen ---
+  // --- Kalibrierung & Bohnen-Übersicht ---
   function renderCalibrationStatus() {
     const cal = state.calibration;
     const dot = $('calib-dot');
@@ -474,6 +570,7 @@
     const statusEl = $('calib-status-text');
     const counterEl = $('calib-counter-badge');
     const descEl = $('calib-desc');
+    const progWrap = $('calib-progress-wrap');
     const fillEl = $('calib-progress-fill');
     const tagsEl = $('calib-learned-tags');
 
@@ -482,24 +579,25 @@
       navDot.classList.remove('hidden');
       statusEl.textContent = 'Kalibrierung läuft...';
       counterEl.textContent = `${cal.totalRatings} / ${cal.minRequired}`;
-      descEl.textContent = `Noch ${cal.remaining} Bewertung${
+      descEl.textContent = `Noch ${cal.remaining} Bohnen-Bewertung${
         cal.remaining === 1 ? '' : 'en'
-      } (1–10) nötig, damit die KI deinen Geschmack kennt.`;
+      } (1–10), damit die KI deine Vorlieben kennt.`;
+      progWrap.classList.remove('hidden');
       fillEl.style.width = `${Math.min(100, Math.round((cal.totalRatings / cal.minRequired) * 100))}%`;
       tagsEl.classList.add('hidden');
       tagsEl.innerHTML = '';
     } else {
       dot.classList.add('ready');
       navDot.classList.add('hidden');
-      statusEl.textContent = 'Geschmacksprofil kalibriert';
+      statusEl.textContent = 'Geschmacksprofil aktiv';
       counterEl.textContent = `${cal.totalRatings} Bewertungen`;
-      descEl.textContent = 'Deine bevorzugten Geschmacksnoten fließen in alle KI-Vorschläge ein.';
-      fillEl.style.width = '100%';
+      descEl.textContent = 'Fließt automatisch in alle KI-Vorschläge ein.';
+      progWrap.classList.add('hidden');
 
       if (cal.favoriteNotes && cal.favoriteNotes.length > 0) {
         tagsEl.classList.remove('hidden');
         tagsEl.innerHTML = cal.favoriteNotes
-          .map((n) => `<span class="note-pill">♥ ${escapeHtml(n.label)} (Ø ${n.avgScore})</span>`)
+          .map((n) => `<span class="note-pill">♥ ${escapeHtml(n.label)}</span>`)
           .join('');
       } else {
         tagsEl.classList.add('hidden');
@@ -514,13 +612,13 @@
       return `<button type="button" class="rate-btn mono ${active}" data-form-rate="${score}">${score}</button>`;
     }).join('');
     $('bean-form-rating-display').textContent = state.beanFormRating
-      ? `${state.beanFormRating} von 10`
+      ? `${state.beanFormRating} / 10`
       : 'Optional';
   }
 
   function resetBeanForm() {
     $('bean-edit-id').value = '';
-    $('bean-form-title').textContent = 'Neue Kaffeebohne';
+    $('bean-form-title').textContent = 'Neue Bohne';
     $('bean-roaster').value = '';
     $('bean-name').value = '';
     $('bean-roast-date').value = '';
@@ -536,6 +634,7 @@
   }
 
   function openBeanFormForEdit(bean) {
+    closeBeanDetail(false);
     resetBeanForm();
     $('bean-edit-id').value = String(bean.id);
     $('bean-form-title').textContent = 'Bohne bearbeiten';
@@ -551,106 +650,224 @@
     $('bean-form-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  // Minimalistische, antippbare Bohnenliste
   function renderBeansList() {
     const list = $('beans-list');
     if (state.beans.length === 0) {
       list.innerHTML =
-        '<div class="empty-state">Noch keine Bohnen gespeichert. Fotografiere oben ein Etikett oder trage deine Bohne manuell ein.</div>';
+        '<div class="empty-state">Noch keine Bohnen gespeichert. Scanne oben ein Etikett oder trage deine Bohne manuell ein.</div>';
       return;
     }
 
     list.innerHTML = state.beans
       .map((b) => {
-        const notes = String(b.flavor_notes || '')
-          .split(/[,;/•]+/)
-          .map((n) => n.trim())
-          .filter(Boolean);
+        const age = getRoastAgeInfo(b.roast_date);
+        const metaParts = [b.roaster];
+        if (age) metaParts.push(age.short);
+        metaParts.push(`${b.shot_count || 0} ${b.shot_count === 1 ? 'Bezug' : 'Bezüge'}`);
 
-        const dateParts = [];
-        if (b.roast_date) dateParts.push(`Geröstet: ${b.roast_date}`);
-        if (b.expiry_date) dateParts.push(`MHD: ${b.expiry_date}`);
+        const best = b.best_shot;
+        const bestLine = best
+          ? `🏆 ${best.stars}★ · ${best.in_g}g → ${best.out_g}g · ${best.time_s}s · MG ${best.grind_setting}`
+          : b.ref_in_g !== null
+          ? `★ Referenz · ${b.ref_in_g}g → ${b.ref_out_g}g · ${b.ref_time_s}s · MG ${b.ref_grind}`
+          : '';
 
-        const scoreLabel =
+        const scorePill =
           b.avg_rating !== null && b.avg_rating !== undefined
-            ? `★ ${b.avg_rating} / 10`
-            : '1–10 bewerten';
-
-        const isRateOpen = state.openRatingBeanId === b.id;
-        const currentRounded = b.avg_rating ? Math.round(b.avg_rating) : 0;
+            ? `<span class="bean-score-pill mono">${b.avg_rating}/10</span>`
+            : '';
 
         return `
-          <article class="card">
-            <div class="row-split">
-              <div class="bean-card-head">
+          <button type="button" class="bean-row-card" data-open-bean="${b.id}">
+            <div class="bean-row-left">
+              ${
+                b.image_data
+                  ? `<img class="bean-thumb" src="${escapeHtml(b.image_data)}" alt="" />`
+                  : ''
+              }
+              <div class="bean-row-info">
+                <span class="bean-name-text">${escapeHtml(b.name)}</span>
+                <span class="bean-meta-line">${escapeHtml(metaParts.join(' · '))}</span>
                 ${
-                  b.image_data
-                    ? `<img class="bean-thumb" src="${escapeHtml(b.image_data)}" alt="" />`
+                  bestLine
+                    ? `<span class="bean-best-line mono">${escapeHtml(bestLine)}</span>`
                     : ''
                 }
-                <div>
-                  <h3 class="bean-title">${escapeHtml(b.name)}</h3>
-                  <p class="bean-sub">
-                    ${escapeHtml(b.roaster)}${
-          dateParts.length ? ` · ${escapeHtml(dateParts.join(' · '))}` : ''
-        }
-                  </p>
-                </div>
               </div>
-              <button type="button" class="btn-secondary-sm mono" data-toggle-rate="${b.id}">
-                ${escapeHtml(scoreLabel)}
-              </button>
+            </div>
+            <div class="bean-row-right">
+              ${scorePill}
+              <span class="chevron" aria-hidden="true">›</span>
+            </div>
+          </button>
+        `;
+      })
+      .join('');
+  }
+
+  // --- BOHNEN-DETAILANSICHT & GERANKTE EXTRAKTIONEN ---
+  async function openBeanDetail(beanId) {
+    const id = Number(beanId);
+    const bean = state.beans.find((b) => b.id === id);
+    if (!bean) return;
+
+    state.selectedBeanDetailId = id;
+    $('beans-overview').classList.add('hidden');
+    $('bean-detail-view').classList.remove('hidden');
+    $('detail-shots-list').innerHTML = '<div class="empty-state">Lade Extraktionen…</div>';
+    renderBeanDetailHeader(bean);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+
+    try {
+      const res = await api(`/api/shots?bean_id=${id}&limit=200`);
+      state.detailShots = res.shots || [];
+      renderBeanDetailShots();
+    } catch (err) {
+      handleApiError(err);
+    }
+  }
+
+  function closeBeanDetail(scrollTop = true) {
+    state.selectedBeanDetailId = null;
+    $('bean-detail-view').classList.add('hidden');
+    $('beans-overview').classList.remove('hidden');
+    if (scrollTop) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  }
+
+  function renderBeanDetailHeader(bean) {
+    if (!bean) return;
+    const thumb = $('detail-bean-thumb');
+    if (bean.image_data) {
+      thumb.src = bean.image_data;
+      thumb.classList.remove('hidden');
+    } else {
+      thumb.classList.add('hidden');
+    }
+
+    $('detail-bean-roaster').textContent = bean.roaster || 'Unbekannter Röster';
+    $('detail-bean-name').textContent = bean.name || '';
+
+    const badges = [];
+    const age = getRoastAgeInfo(bean.roast_date);
+    if (age) {
+      badges.push(`<span class="meta-badge ${age.cls}">${escapeHtml(age.badge)}</span>`);
+    }
+    if (bean.expiry_date) {
+      badges.push(`<span class="meta-badge">MHD ${escapeHtml(bean.expiry_date)}</span>`);
+    }
+    $('detail-bean-meta').innerHTML = badges.join('');
+
+    const notes = String(bean.flavor_notes || '')
+      .split(/[,;/•]+/)
+      .map((n) => n.trim())
+      .filter(Boolean);
+    const notesEl = $('detail-bean-notes');
+    if (notes.length > 0) {
+      notesEl.classList.remove('hidden');
+      notesEl.innerHTML = notes.map((n) => `<span class="note-pill">${escapeHtml(n)}</span>`).join('');
+    } else {
+      notesEl.classList.add('hidden');
+    }
+
+    // Referenzrezept & KI-Tipps
+    const refBlock = $('detail-ref-block');
+    if (bean.ref_in_g !== null && bean.ref_in_g !== undefined) {
+      refBlock.classList.remove('hidden');
+      $('detail-ref-values').textContent = `${bean.ref_in_g}g → ${bean.ref_out_g}g · ${bean.ref_time_s}s · ${bean.ref_temp_c}°C · Mahlgrad ${bean.ref_grind}`;
+    } else {
+      refBlock.classList.add('hidden');
+    }
+
+    $('detail-ai-tips').textContent =
+      bean.ai_recipe_tips ||
+      'Noch kein KI-Startrezept gespeichert. Tippe oben auf „✨ KI-Startrezept“, um eins zu erstellen.';
+
+    // Bewertung 1–10
+    $('detail-rating-avg').textContent =
+      bean.avg_rating !== null && bean.avg_rating !== undefined
+        ? `Ø ${bean.avg_rating} / 10 (${bean.rating_count || 1}×)`
+        : 'Noch unbewertet';
+
+    const currentRounded = bean.avg_rating ? Math.round(bean.avg_rating) : 0;
+    $('detail-rating-grid').innerHTML = Array.from({ length: 10 }, (_, i) => {
+      const s = i + 1;
+      return `<button type="button" class="rate-btn mono ${
+        currentRounded === s ? 'active' : ''
+      }" data-detail-rate="${s}">${s}</button>`;
+    }).join('');
+  }
+
+  function renderBeanDetailShots() {
+    const list = $('detail-shots-list');
+    const count = state.detailShots.length;
+    $('detail-shots-heading').textContent =
+      count === 1 ? '1 Extraktion' : `${count} Extraktionen`;
+
+    document.querySelectorAll('[data-detail-sort]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.detailSort === state.detailSort);
+    });
+
+    if (count === 0) {
+      list.innerHTML =
+        '<div class="empty-state">Noch keine Extraktionen für diese Bohne gespeichert. Tippe oben auf „Diese Bohne brühen“!</div>';
+      return;
+    }
+
+    const tasteRanked = rankShotsByTaste(state.detailShots);
+    const rankById = new Map();
+    tasteRanked.forEach((s, i) => rankById.set(s.id, i + 1));
+
+    const displayed =
+      state.detailSort === 'taste'
+        ? tasteRanked
+        : [...state.detailShots].sort((a, b) => Number(b.id) - Number(a.id));
+
+    list.innerHTML = displayed
+      .map((s) => {
+        const rank = rankById.get(s.id) || 1;
+        const badgeCls = rank === 1 ? 'gold' : rank === 2 ? 'silver' : rank === 3 ? 'bronze' : '';
+        const rankText = rank === 1 ? '🏆 #1' : `#${rank}`;
+        const sliderInfo = formatTasteSliderLabel(s.taste_slider);
+        const ratio = s.in_g > 0 ? (s.out_g / s.in_g).toFixed(1) : '2.0';
+        const dateStr = formatShotDate(s.created_at);
+
+        return `
+          <article class="ranked-shot-card ${rank === 1 && state.detailSort === 'taste' ? 'rank-1' : ''}">
+            <div class="ranked-top">
+              <div class="rank-left">
+                <span class="rank-badge mono ${badgeCls}">${rankText}</span>
+                <span class="shot-stars-inline" aria-label="${s.stars} Sterne">${renderStarsText(s.stars)}</span>
+                <span class="shot-balance-pill ${sliderInfo.cls}">${escapeHtml(sliderInfo.text)}</span>
+              </div>
+              <span class="shot-date-text mono">${escapeHtml(dateStr)}</span>
+            </div>
+
+            <div class="shot-params-line mono">
+              ${s.in_g}g → ${s.out_g}g (1:${ratio}) · ${s.time_s}s · ${s.temp_c}°C · MG ${escapeHtml(s.grind_setting)}
             </div>
 
             ${
-              notes.length > 0
-                ? `<div class="tags-row" style="margin-top:10px;">${notes
-                    .map((n) => `<span class="note-pill">${escapeHtml(n)}</span>`)
-                    .join('')}</div>`
+              s.notes
+                ? `<div class="shot-note-line">Beobachtung: ${escapeHtml(s.notes)}</div>`
                 : ''
             }
 
             ${
-              isRateOpen
-                ? `<div style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
-                    <div class="muted-sm" style="margin-bottom:6px;">Wie gut gefällt dir diese Bohne (1–10)?</div>
-                    <div class="scale-10">
-                      ${Array.from({ length: 10 }, (_, i) => {
-                        const s = i + 1;
-                        return `<button type="button" class="rate-btn mono ${
-                          currentRounded === s ? 'active' : ''
-                        }" data-bean-rate="${b.id}" data-score="${s}">${s}</button>`;
-                      }).join('')}
-                    </div>
-                  </div>`
+              s.ai_command
+                ? `<div class="shot-ai-line">KI-Tipp: ${escapeHtml(s.ai_command)}</div>`
                 : ''
             }
 
-            ${
-              b.ref_in_g !== null
-                ? `<div class="ref-bar">
-                    <div>
-                      <span class="ref-badge">★ Referenz</span>
-                      <span class="mono ref-numbers">${b.ref_in_g}g → ${b.ref_out_g}g · ${b.ref_time_s}s · ${b.ref_temp_c}°C · Mahlgrad ${escapeHtml(b.ref_grind)}</span>
-                    </div>
-                  </div>`
-                : ''
-            }
-
-            ${
-              b.ai_recipe_tips
-                ? `<div class="bean-recipe-box">${escapeHtml(b.ai_recipe_tips)}</div>`
-                : ''
-            }
-
-            <div class="bean-footer">
-              <button type="button" class="link-action" data-brew-bean="${b.id}">
-                Für Bezug auswählen →
+            <div class="ranked-actions">
+              <button type="button" class="text-btn" data-detail-load-shot="${s.id}">
+                Werte in Bezug laden →
               </button>
-              <div class="bean-sub-actions">
-                <button type="button" class="muted-btn" data-ai-recipe-bean="${b.id}">KI-Rezept</button>
-                <button type="button" class="muted-btn" data-edit-bean="${b.id}">Bearbeiten</button>
-                <button type="button" class="muted-btn" data-delete-bean="${b.id}">Löschen</button>
-              </div>
+              <button type="button" class="muted-btn" data-detail-delete-shot="${s.id}">
+                Löschen
+              </button>
             </div>
           </article>
         `;
@@ -658,7 +875,7 @@
       .join('');
   }
 
-  // --- Gemini 3.8 Flash Vision Scan ---
+  // --- Gemini Vision Etikettenscan ---
   function resizeImageFile(file, maxDim, quality) {
     return new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -692,6 +909,7 @@
   async function processLabelImageFile(file) {
     if (!file) return;
     switchTab('beans');
+    closeBeanDetail(false);
     resetBeanForm();
     $('bean-form-card').classList.remove('hidden');
 
@@ -714,7 +932,7 @@
   async function runGeminiVisionScan() {
     if (!state.pendingScanFullDataUrl) return;
     $('scan-status-title').textContent = 'Etikett wird gelesen…';
-    $('scan-status-msg').textContent = 'Gemini 3.8 Flash erkennt die Felder';
+    $('scan-status-msg').textContent = 'Gemini erkennt die Bohnen-Daten';
     $('btn-rescan-image').disabled = true;
 
     try {
@@ -730,7 +948,7 @@
       if (extracted.flavor_notes) $('bean-flavor-notes').value = extracted.flavor_notes;
 
       $('scan-status-title').textContent = 'Etikett erkannt';
-      $('scan-status-msg').textContent = 'Bitte kurz prüfen & speichern.';
+      $('scan-status-msg').textContent = extracted.summary_hint || 'Bitte kurz prüfen & speichern.';
       showToast('Etikett erfolgreich ausgelesen.', 'success');
     } catch (err) {
       $('scan-status-title').textContent = 'Auslesen pausiert';
@@ -812,7 +1030,7 @@
     }
   }
 
-  // --- Phase 1: Equipment ---
+  // --- Equipment ---
   function renderEquipmentLists() {
     const container = $('equipment-combined-list');
     if (state.equipment.length === 0) {
@@ -825,12 +1043,10 @@
         const typeLabel = item.type === 'machine' ? 'Maschine' : 'Mühle';
         return `
           <div class="param-row">
-            <div class="param-info">
-              <span class="param-name">${escapeHtml(item.name)}</span>
-              <span class="param-sub">
-                ${typeLabel}${item.notes ? ` · ${escapeHtml(item.notes)}` : ''}
-              </span>
-              <div class="bean-sub-actions" style="margin-top:6px;">
+            <div class="param-label">
+              <span>${escapeHtml(item.name)}</span>
+              <small>${typeLabel}${item.notes ? ` · ${escapeHtml(item.notes)}` : ''}</small>
+              <div class="bean-sub-actions" style="margin-top:4px;">
                 <button type="button" class="muted-btn" data-edit-equip="${item.id}">Bearbeiten</button>
                 <button type="button" class="muted-btn" data-delete-equip="${item.id}">Entfernen</button>
               </div>
@@ -838,8 +1054,8 @@
             <div>
               ${
                 item.is_default
-                  ? '<span class="ref-badge">Aktiv</span>'
-                  : `<button type="button" class="btn-secondary-sm" data-default-equip="${item.id}">Aktivieren</button>`
+                  ? '<span class="accent-text">Aktiv</span>'
+                  : `<button type="button" class="pill-btn" data-default-equip="${item.id}">Aktivieren</button>`
               }
             </div>
           </div>
@@ -881,7 +1097,13 @@
   // --- Event Listeners ---
   function bindEvents() {
     document.querySelectorAll('.tab-btn').forEach((btn) => {
-      btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+      btn.addEventListener('click', () => {
+        if (btn.dataset.tab === 'beans' && state.activeTab === 'beans' && state.selectedBeanDetailId) {
+          closeBeanDetail();
+          return;
+        }
+        switchTab(btn.dataset.tab);
+      });
     });
 
     $('btn-go-setup').addEventListener('click', () => {
@@ -889,6 +1111,11 @@
       $('input-gemini-key').focus();
     });
 
+    $('btn-close-ai-card').addEventListener('click', () => {
+      $('ai-barista-result-card').classList.add('hidden');
+    });
+
+    // Setup: API-Key & Modell
     $('btn-save-ai-key').addEventListener('click', async () => {
       try {
         const keyVal = $('input-gemini-key').value.trim();
@@ -921,7 +1148,7 @@
         showToast(err.message || 'Verbindung fehlgeschlagen.', 'error');
       } finally {
         btn.disabled = false;
-        btn.textContent = 'Verbindung testen';
+        btn.textContent = 'Testen';
       }
     });
 
@@ -935,14 +1162,23 @@
       }
     });
 
+    // Tab 1: Bohne & Ranking-Shortcut
     const openAddBean = () => {
       switchTab('beans');
+      closeBeanDetail(false);
       resetBeanForm();
       $('bean-form-card').classList.remove('hidden');
       $('bean-roaster').focus();
     };
     $('btn-quick-add-bean').addEventListener('click', openAddBean);
     $('btn-first-bean').addEventListener('click', openAddBean);
+
+    $('btn-open-selected-bean-ranking').addEventListener('click', () => {
+      const beanId = Number($('shot-bean-select').value);
+      if (!beanId) return;
+      switchTab('beans');
+      openBeanDetail(beanId);
+    });
 
     $('shot-bean-select').addEventListener('change', () => {
       updateReferenceBannerForSelectedBean();
@@ -963,18 +1199,11 @@
       }
     });
 
-    // 18g Sieb Schnell-Reset & 1:2 Ratio
-    $('btn-reset-18g').addEventListener('click', () => {
+    // 18g / 1:2 Schnell-Reset
+    $('btn-reset-18g-ratio').addEventListener('click', () => {
       $('shot-in').value = 18;
+      $('shot-out').value = 36;
       updateLiveShotMetrics();
-    });
-
-    $('btn-calc-1to2').addEventListener('click', () => {
-      const inG = Number($('shot-in').value);
-      if (inG > 0) {
-        $('shot-out').value = Number((inG * 2).toFixed(1));
-        updateLiveShotMetrics();
-      }
     });
 
     document.querySelectorAll('[data-step-target]').forEach((btn) => {
@@ -1000,7 +1229,7 @@
       });
     });
 
-    ['shot-in', 'shot-out'].forEach((id) => {
+    ['shot-in', 'shot-out', 'shot-time'].forEach((id) => {
       $(id).addEventListener('input', updateLiveShotMetrics);
     });
 
@@ -1013,6 +1242,20 @@
     $('shot-taste-slider').addEventListener('input', (e) => setTasteSlider(e.target.value));
     document.querySelectorAll('[data-slider-set]').forEach((btn) => {
       btn.addEventListener('click', () => setTasteSlider(Number(btn.dataset.sliderSet)));
+    });
+
+    // Optionale 1-Tap Beobachtungen
+    $('shot-symptom-chips').addEventListener('click', (e) => {
+      const chip = e.target.closest('[data-symptom]');
+      if (!chip) return;
+      const val = chip.dataset.symptom;
+      if (state.selectedSymptoms.has(val)) {
+        state.selectedSymptoms.delete(val);
+        chip.classList.remove('active');
+      } else {
+        state.selectedSymptoms.add(val);
+        chip.classList.add('active');
+      }
     });
 
     $('shot-form').addEventListener('submit', (e) => {
@@ -1031,7 +1274,7 @@
       $('shot-temp').value = sp.temp_c;
       $('shot-grind').value = sp.grind_setting;
       updateLiveShotMetrics();
-      $('shot-prefill-badge').textContent = 'KI-Empfehlung eingetragen';
+      $('shot-prefill-badge').textContent = 'Bezug · KI-Empfehlung aktiv';
       showToast('Werte für den nächsten Bezug eingetragen.', 'success');
     });
 
@@ -1039,12 +1282,7 @@
       const loadBtn = e.target.closest('[data-load-shot]');
       if (loadBtn) {
         const shot = state.recentShots.find((s) => s.id === Number(loadBtn.dataset.loadShot));
-        if (shot) {
-          hydrateShotMaskFromLatest(shot);
-          setShotStars(shot.stars);
-          setTasteSlider(shot.taste_slider);
-          window.scrollTo({ top: 0, behavior: 'smooth' });
-        }
+        if (shot) loadShotIntoBrewMask(shot);
         return;
       }
 
@@ -1066,6 +1304,7 @@
       }
     });
 
+    // Tab 2: Bohnen-Formular & Scan
     $('bean-camera-input').addEventListener('change', (e) => {
       const file = e.target.files?.[0];
       e.target.value = '';
@@ -1113,92 +1352,148 @@
     $('btn-generate-bean-recipe').addEventListener('click', generateRecipeIntoBeanForm);
     $('bean-form-card').addEventListener('submit', submitBeanForm);
 
-    $('beans-list').addEventListener('click', async (e) => {
-      const toggleRate = e.target.closest('[data-toggle-rate]');
-      if (toggleRate) {
-        const id = Number(toggleRate.dataset.toggleRate);
-        state.openRatingBeanId = state.openRatingBeanId === id ? null : id;
-        renderBeansList();
+    // Tab 2A: Tipp auf Bohne öffnet Detailansicht mit Ranking
+    $('beans-list').addEventListener('click', (e) => {
+      const card = e.target.closest('[data-open-bean]');
+      if (!card) return;
+      openBeanDetail(Number(card.dataset.openBean));
+    });
+
+    // Tab 2B: Bohnen-Detailansicht Interaktionen
+    $('btn-back-to-beans').addEventListener('click', () => closeBeanDetail());
+
+    $('btn-detail-edit-bean').addEventListener('click', () => {
+      const bean = state.beans.find((b) => b.id === state.selectedBeanDetailId);
+      if (bean) openBeanFormForEdit(bean);
+    });
+
+    $('btn-detail-brew-bean').addEventListener('click', () => {
+      if (!state.selectedBeanDetailId) return;
+      $('shot-bean-select').value = String(state.selectedBeanDetailId);
+      updateReferenceBannerForSelectedBean();
+      updatePerfectRecipeButtonState();
+      switchTab('shot');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    });
+
+    $('btn-detail-load-ref').addEventListener('click', () => {
+      const bean = state.beans.find((b) => b.id === state.selectedBeanDetailId);
+      if (!bean || bean.ref_in_g === null) return;
+      $('shot-bean-select').value = String(bean.id);
+      $('shot-in').value = bean.ref_in_g;
+      $('shot-out').value = bean.ref_out_g;
+      $('shot-time').value = bean.ref_time_s;
+      $('shot-temp').value = bean.ref_temp_c;
+      $('shot-grind').value = bean.ref_grind;
+      updateLiveShotMetrics();
+      updateReferenceBannerForSelectedBean();
+      updatePerfectRecipeButtonState();
+      switchTab('shot');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      showToast('Referenzrezept geladen.', 'info');
+    });
+
+    document.querySelectorAll('[data-detail-sort]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.detailSort = btn.dataset.detailSort;
+        renderBeanDetailShots();
+      });
+    });
+
+    $('detail-shots-list').addEventListener('click', async (e) => {
+      const loadBtn = e.target.closest('[data-detail-load-shot]');
+      if (loadBtn) {
+        const shot = state.detailShots.find((s) => s.id === Number(loadBtn.dataset.detailLoadShot));
+        if (shot) loadShotIntoBrewMask(shot);
         return;
       }
 
-      const rateBtn = e.target.closest('[data-bean-rate]');
-      if (rateBtn) {
-        const beanId = Number(rateBtn.dataset.beanRate);
-        const score = Number(rateBtn.dataset.score);
-        try {
-          const res = await api(`/api/beans/${beanId}/rate`, {
-            method: 'POST',
-            body: { score },
-          });
-          state.beans = res.beans;
-          state.calibration = res.calibration;
-          state.openRatingBeanId = null;
-          renderCalibrationStatus();
-          renderBeansList();
-          showToast(`Mit ${score}/10 bewertet.`, 'success');
-        } catch (err) {
-          handleApiError(err);
-        }
-        return;
-      }
-
-      const brewBtn = e.target.closest('[data-brew-bean]');
-      if (brewBtn) {
-        $('shot-bean-select').value = String(brewBtn.dataset.brewBean);
-        updateReferenceBannerForSelectedBean();
-        updatePerfectRecipeButtonState();
-        switchTab('shot');
-        window.scrollTo({ top: 0, behavior: 'smooth' });
-        return;
-      }
-
-      const aiRecipeBtn = e.target.closest('[data-ai-recipe-bean]');
-      if (aiRecipeBtn) {
-        const bean = state.beans.find((b) => b.id === Number(aiRecipeBtn.dataset.aiRecipeBean));
-        if (!bean) return;
-        aiRecipeBtn.textContent = 'Erstelle…';
-        try {
-          await api('/api/ai/bean-recipe', {
-            method: 'POST',
-            body: { ...bean, bean_id: bean.id, auto_save: true },
-          });
-          const refreshed = await api('/api/beans');
-          state.beans = refreshed.beans;
-          renderBeansList();
-          showToast('Grundrezept erstellt.', 'success');
-        } catch (err) {
-          handleApiError(err);
-        }
-        return;
-      }
-
-      const editBtn = e.target.closest('[data-edit-bean]');
-      if (editBtn) {
-        const bean = state.beans.find((b) => b.id === Number(editBtn.dataset.editBean));
-        if (bean) openBeanFormForEdit(bean);
-        return;
-      }
-
-      const delBtn = e.target.closest('[data-delete-bean]');
+      const delBtn = e.target.closest('[data-detail-delete-shot]');
       if (delBtn) {
-        const targetBean = state.beans.find((b) => b.id === Number(delBtn.dataset.deleteBean));
-        const label = targetBean ? `„${targetBean.name}“` : 'diese Bohne';
-        if (!window.confirm(`Möchtest du ${label} wirklich löschen?`)) return;
+        if (!window.confirm('Diese Extraktion wirklich löschen?')) return;
+        const shotId = Number(delBtn.dataset.detailDeleteShot);
         try {
-          const res = await api(`/api/beans/${delBtn.dataset.deleteBean}`, { method: 'DELETE' });
+          const res = await api(`/api/shots/${shotId}`, { method: 'DELETE' });
+          state.latestShot = res.latestShot;
+          state.recentShots = res.recentShots;
           state.beans = res.beans;
-          state.calibration = res.calibration;
-          renderCalibrationStatus();
+          state.detailShots = state.detailShots.filter((s) => s.id !== shotId);
+          hydrateShotMaskFromLatest(state.latestShot);
+          renderShotsHistory();
           renderBeansList();
-          renderBeanSelectDropdown();
-          showToast('Bohne gelöscht.', 'info');
+          renderBeanDetailShots();
+          showToast('Extraktion gelöscht.', 'info');
         } catch (err) {
           handleApiError(err);
         }
       }
     });
 
+    $('btn-detail-ai-recipe').addEventListener('click', async () => {
+      const bean = state.beans.find((b) => b.id === state.selectedBeanDetailId);
+      if (!bean) return;
+      const btn = $('btn-detail-ai-recipe');
+      btn.disabled = true;
+      btn.textContent = 'Erstelle…';
+      try {
+        await api('/api/ai/bean-recipe', {
+          method: 'POST',
+          body: { ...bean, bean_id: bean.id, auto_save: true },
+        });
+        const refreshed = await api('/api/beans');
+        state.beans = refreshed.beans;
+        const updatedBean = state.beans.find((b) => b.id === bean.id);
+        renderBeansList();
+        renderBeanDetailHeader(updatedBean);
+        showToast('KI-Startrezept erstellt.', 'success');
+      } catch (err) {
+        handleApiError(err);
+      } finally {
+        btn.disabled = false;
+        btn.textContent = '✨ KI-Startrezept';
+      }
+    });
+
+    $('detail-rating-grid').addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-detail-rate]');
+      if (!btn || !state.selectedBeanDetailId) return;
+      const score = Number(btn.dataset.detailRate);
+      try {
+        const res = await api(`/api/beans/${state.selectedBeanDetailId}/rate`, {
+          method: 'POST',
+          body: { score },
+        });
+        state.beans = res.beans;
+        state.calibration = res.calibration;
+        renderCalibrationStatus();
+        renderBeansList();
+        const updated = state.beans.find((b) => b.id === state.selectedBeanDetailId);
+        renderBeanDetailHeader(updated);
+        showToast(`Mit ${score}/10 bewertet.`, 'success');
+      } catch (err) {
+        handleApiError(err);
+      }
+    });
+
+    $('btn-detail-delete-bean').addEventListener('click', async () => {
+      const bean = state.beans.find((b) => b.id === state.selectedBeanDetailId);
+      if (!bean) return;
+      if (!window.confirm(`Möchtest du „${bean.name}“ wirklich löschen?`)) return;
+      try {
+        const res = await api(`/api/beans/${bean.id}`, { method: 'DELETE' });
+        state.beans = res.beans;
+        state.calibration = res.calibration;
+        closeBeanDetail();
+        renderCalibrationStatus();
+        renderBeansList();
+        renderBeanSelectDropdown();
+        showToast('Bohne gelöscht.', 'info');
+      } catch (err) {
+        handleApiError(err);
+      }
+    });
+
+    // Tab 3: Equipment
     $('btn-toggle-equip-form').addEventListener('click', () => {
       $('equip-edit-id').value = '';
       $('equip-name').value = '';
@@ -1311,6 +1606,7 @@
           state.recentShots = data.recentShots || [];
           state.aiStatus = data.aiStatus || state.aiStatus;
 
+          closeBeanDetail(false);
           renderHeaderAndAiStatus();
           renderEquipmentLists();
           renderCalibrationStatus();

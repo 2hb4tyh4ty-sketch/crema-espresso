@@ -236,6 +236,8 @@ test('Phase 2: Exaktes Vorausfüllen des vorherigen Bezugs, KI-Barista & perfekt
   assert.equal(boot.data.latestShot.time_s, 28.5);
   assert.equal(boot.data.latestShot.temp_c, 93.5);
   assert.equal(boot.data.latestShot.grind_setting, '14.25');
+  assert.equal(boot.data.beans[0].best_shot.stars, 5);
+  assert.equal(boot.data.beans[0].best_shot.grind_setting, '14.25');
 
   // "Rezept speichern" darf bei nicht-perfektem Bezug (z. B. 4 Sterne oder saurer Slider) NICHT akzeptiert werden
   const badRef = await reqJson(srv.baseUrl, `/api/beans/${beanId}/reference-recipe`, {
