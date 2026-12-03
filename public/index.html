@@ -3,24 +3,29 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#0b0a09" />
+  <meta name="theme-color" content="#0d0b0a" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>Crema · Espresso &amp; KI-Barista</title>
+  <title>Crema · Espresso Studio &amp; KI-Barista</title>
   <link rel="icon" href="./icon.svg" type="image/svg+xml" />
   <link rel="apple-touch-icon" href="./icon.svg" />
   <link rel="manifest" href="./manifest.json" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@500;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./styles.css?v=5" />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./styles.css?v=6" />
 </head>
 <body>
+  <div class="ambient-glow" aria-hidden="true"></div>
+
   <div class="app-shell">
-    <!-- Schlanke Kopfzeile -->
+    <!-- Minimalistischer Studio-Header -->
     <header class="app-header">
       <div class="brand-wrap">
-        <span class="app-logo">Crema</span>
+        <div class="brand-row">
+          <span class="brand-mark" aria-hidden="true"></span>
+          <span class="app-logo">Crema</span>
+        </div>
         <span class="header-sub" id="header-setup-line">Bezzera Luce S PID · DF54</span>
       </div>
       <button type="button" class="status-chip" id="btn-go-setup">
@@ -31,15 +36,27 @@
 
     <main class="app-main">
       <!-- ========================================================= -->
-      <!-- TAB 1: BRÜHEN (Flach, klar, ohne Verschachtelung)         -->
+      <!-- TAB 1: BRÜHEN (Taktiles Espresso-Instrument-Cockpit)      -->
       <!-- ========================================================= -->
       <section class="view active" id="panel-shot">
+
+        <!-- E61 Wartungs-Hinweis (erscheint nur wenn Rückspülen fällig ist) -->
+        <div class="maint-banner hidden" id="brew-maintenance-banner">
+          <div class="maint-banner-left">
+            <span class="maint-icon">🫧</span>
+            <div>
+              <strong id="brew-maint-title">Rückspülen fällig</strong>
+              <span id="brew-maint-sub">30 Bezüge seit letzter Reinigung</span>
+            </div>
+          </div>
+          <button type="button" class="maint-done-btn" id="btn-brew-maint-done">Erledigt ✓</button>
+        </div>
 
         <!-- KI-Barista Ergebnis-Karte -->
         <div class="ai-result hidden" id="ai-barista-result-card">
           <div class="ai-result-head">
             <div class="ai-badges">
-              <span class="ai-tag">KI-Barista</span>
+              <span class="ai-tag">✦ KI-Barista</span>
               <span class="ai-state-pill" id="ai-extraction-state"></span>
             </div>
             <button type="button" class="icon-close" id="btn-close-ai-card" aria-label="Schließen">×</button>
@@ -50,161 +67,178 @@
           <div class="ai-next-row" id="ai-suggested-strip">
             <div class="ai-metrics-pills mono" id="ai-suggested-metrics"></div>
             <button type="button" class="btn-apply" id="btn-apply-ai-suggestion">
-              Werte übernehmen
+              Empfehlung übernehmen
             </button>
           </div>
         </div>
 
-        <!-- Block 1: Kaffeebohne -->
-        <div class="section-block">
-          <div class="section-head">
-            <span class="section-label">Kaffee</span>
-            <div class="section-actions">
-              <button type="button" class="text-btn hidden" id="btn-open-selected-bean-ranking">
-                Ranking →
+        <!-- 1. Aktive Bohne + Bestand + Schnell-Ranking -->
+        <div class="bean-cockpit-card">
+          <div class="bean-cockpit-top">
+            <span class="eyebrow">Aktive Bohne</span>
+            <div class="cockpit-links">
+              <button type="button" class="inline-pill hidden" id="btn-open-selected-bean-ranking">
+                🏆 Ranking ›
               </button>
-              <button type="button" class="text-btn" id="btn-quick-add-bean">+ Neu</button>
+              <button type="button" class="inline-pill subtle" id="btn-quick-add-bean">+ Neu</button>
             </div>
           </div>
 
-          <div class="surface surface-tight">
-            <div id="no-beans-hint" class="empty-inline hidden">
-              <span>Noch keine Bohne angelegt.</span>
-              <button type="button" class="pill-btn" id="btn-first-bean">Anlegen →</button>
-            </div>
+          <div id="no-beans-hint" class="empty-inline hidden">
+            <span>Noch keine Bohne angelegt.</span>
+            <button type="button" class="pill-btn" id="btn-first-bean">Jetzt anlegen →</button>
+          </div>
 
-            <select id="shot-bean-select" class="select-flat" aria-label="Bohne auswählen">
+          <div class="select-wrap">
+            <select id="shot-bean-select" class="select-hero" aria-label="Bohne auswählen">
               <option value="">Ohne feste Bohne</option>
             </select>
+            <span class="select-caret" aria-hidden="true">⌄</span>
+          </div>
 
-            <div id="shot-reference-banner" class="inline-ref hidden">
-              <div class="inline-ref-info">
-                <span class="accent-text">★ Referenz</span>
-                <span id="shot-reference-summary" class="mono muted-sm"></span>
-              </div>
-              <button type="button" class="text-btn" id="btn-apply-reference">Laden</button>
+          <!-- Bohnen-Restbestand (Feature #2) -->
+          <div id="brew-bean-stock" class="cockpit-stock hidden">
+            <div class="stock-meta">
+              <span id="brew-stock-text">196g / 250g</span>
+              <span class="mono" id="brew-stock-shots">~11 Bezüge</span>
             </div>
+            <div class="stock-track">
+              <div class="stock-fill" id="brew-stock-fill" style="width: 100%"></div>
+            </div>
+          </div>
+
+          <!-- Gespeichertes Referenzrezept -->
+          <div id="shot-reference-banner" class="inline-ref hidden">
+            <div class="inline-ref-info">
+              <span class="accent-text">★ Referenz</span>
+              <span id="shot-reference-summary" class="mono muted-sm"></span>
+            </div>
+            <button type="button" class="text-btn" id="btn-apply-reference">Laden</button>
           </div>
         </div>
 
-        <!-- Block 2: Bezugsparameter & Stoppuhr -->
+        <!-- 2. Chronograph & 2x2 Instrument Bento-Grid -->
         <form id="shot-form" novalidate>
-          <div class="section-block">
-            <div class="section-head">
-              <span class="section-label" id="shot-prefill-badge">Bezug · 18g Sieb</span>
-              <div class="section-actions">
-                <button type="button" class="text-btn muted" id="btn-reset-18g-ratio">18g / 1:2</button>
+          <!-- Chronograph: Stoppuhr + Live Ratio + Flussrate -->
+          <div class="chrono-card">
+            <div class="chrono-top">
+              <div class="chrono-time-wrap">
+                <span class="eyebrow">Bezugszeit</span>
+                <div class="chrono-readout">
+                  <button type="button" class="micro-step" data-step-target="shot-time" data-step="-1" aria-label="1 Sekunde kürzer">−</button>
+                  <div class="chrono-input-group">
+                    <input type="number" id="shot-time" class="chrono-input mono" step="0.5" min="1" max="120" inputmode="decimal" required />
+                    <span class="chrono-unit mono">s</span>
+                  </div>
+                  <button type="button" class="micro-step" data-step-target="shot-time" data-step="1" aria-label="1 Sekunde länger">+</button>
+                </div>
               </div>
+
+              <button type="button" class="chrono-play-btn" id="btn-shot-timer" aria-label="Stoppuhr starten">
+                <span class="chrono-play-icon" id="shot-timer-icon">▶</span>
+                <span class="chrono-play-text" id="shot-timer-label">Start</span>
+              </button>
             </div>
 
-            <div class="surface">
-              <!-- Live-Telemetrie + 1-Tap Stoppuhr -->
-              <div class="brew-telemetry">
-                <div class="telemetry-stats">
-                  <div class="t-stat">
-                    <span class="t-label">Ratio</span>
-                    <strong class="mono" id="live-ratio-text">1:2.0</strong>
-                  </div>
-                  <div class="t-divider"></div>
-                  <div class="t-stat">
-                    <span class="t-label">Fluss</span>
-                    <strong class="mono" id="live-flow-text">1.3 g/s</strong>
-                  </div>
+            <div class="chrono-strip">
+              <div class="c-metric">
+                <span class="c-label">Ratio</span>
+                <strong class="mono" id="live-ratio-text">1:2.0</strong>
+              </div>
+              <div class="c-sep"></div>
+              <div class="c-metric">
+                <span class="c-label">Fluss</span>
+                <strong class="mono" id="live-flow-text">1.3 g/s</strong>
+              </div>
+              <div class="c-sep"></div>
+              <div class="c-metric">
+                <span class="c-label">Fenster</span>
+                <strong class="zone-label" id="live-zone-text">Sweetspot</strong>
+              </div>
+            </div>
+          </div>
+
+          <!-- 2x2 Tactile Instrument Grid -->
+          <div class="section-block">
+            <div class="section-head">
+              <span class="section-label" id="shot-prefill-badge">18g Sieb · Startwerte</span>
+              <button type="button" class="text-btn muted" id="btn-reset-18g-ratio">↺ 18g / 1:2</button>
+            </div>
+
+            <div class="bento-grid">
+              <!-- Tile 1: Dosis (In) -->
+              <div class="gauge-tile">
+                <div class="gauge-head">
+                  <label class="gauge-title" for="shot-in">Dosis (In)</label>
+                  <span class="gauge-sub">18g Sieb</span>
                 </div>
-                <button type="button" class="timer-pill" id="btn-shot-timer">
-                  <span class="timer-dot"></span>
-                  <span id="shot-timer-label">Stoppuhr</span>
-                </button>
+                <div class="gauge-value-wrap">
+                  <input type="number" id="shot-in" class="gauge-input mono" step="0.1" min="5" max="30" inputmode="decimal" required />
+                  <span class="gauge-unit mono">g</span>
+                </div>
+                <div class="rocker">
+                  <button type="button" class="rocker-btn" data-step-target="shot-in" data-step="-0.1" aria-label="Weniger Dosis">−</button>
+                  <button type="button" class="rocker-btn" data-step-target="shot-in" data-step="0.1" aria-label="Mehr Dosis">+</button>
+                </div>
               </div>
 
-              <!-- 5 ruhige Parameterzeilen -->
-              <div class="flat-list">
-                <div class="param-row">
-                  <label class="param-label" for="shot-in">
-                    <span>Dosis (In)</span>
-                    <small>18g Sieb</small>
-                  </label>
-                  <div class="stepper">
-                    <button type="button" class="step-btn" data-step-target="shot-in" data-step="-0.1" aria-label="Weniger">−</button>
-                    <div class="val-unit">
-                      <input type="number" id="shot-in" class="val-input mono" step="0.1" min="5" max="30" inputmode="decimal" required />
-                      <span>g</span>
-                    </div>
-                    <button type="button" class="step-btn" data-step-target="shot-in" data-step="0.1" aria-label="Mehr">+</button>
-                  </div>
+              <!-- Tile 2: Ergebnis (Out) -->
+              <div class="gauge-tile">
+                <div class="gauge-head">
+                  <label class="gauge-title" for="shot-out">Menge (Out)</label>
+                  <span class="gauge-sub">Tasse</span>
                 </div>
-
-                <div class="param-row">
-                  <label class="param-label" for="shot-out">
-                    <span>Ergebnis (Out)</span>
-                    <small>In der Tasse</small>
-                  </label>
-                  <div class="stepper">
-                    <button type="button" class="step-btn" data-step-target="shot-out" data-step="-0.5" aria-label="Weniger">−</button>
-                    <div class="val-unit">
-                      <input type="number" id="shot-out" class="val-input mono" step="0.5" min="5" max="120" inputmode="decimal" required />
-                      <span>g</span>
-                    </div>
-                    <button type="button" class="step-btn" data-step-target="shot-out" data-step="0.5" aria-label="Mehr">+</button>
-                  </div>
+                <div class="gauge-value-wrap">
+                  <input type="number" id="shot-out" class="gauge-input mono" step="0.5" min="5" max="120" inputmode="decimal" required />
+                  <span class="gauge-unit mono">g</span>
                 </div>
-
-                <div class="param-row">
-                  <label class="param-label" for="shot-time">
-                    <span>Bezugszeit</span>
-                    <small>Ab Pumpenstart</small>
-                  </label>
-                  <div class="stepper">
-                    <button type="button" class="step-btn" data-step-target="shot-time" data-step="-1" aria-label="Kürzer">−</button>
-                    <div class="val-unit">
-                      <input type="number" id="shot-time" class="val-input mono" step="0.5" min="1" max="120" inputmode="decimal" required />
-                      <span>s</span>
-                    </div>
-                    <button type="button" class="step-btn" data-step-target="shot-time" data-step="1" aria-label="Länger">+</button>
-                  </div>
+                <div class="rocker">
+                  <button type="button" class="rocker-btn" data-step-target="shot-out" data-step="-0.5" aria-label="Weniger Out">−</button>
+                  <button type="button" class="rocker-btn" data-step-target="shot-out" data-step="0.5" aria-label="Mehr Out">+</button>
                 </div>
+              </div>
 
-                <div class="param-row">
-                  <label class="param-label" for="shot-grind">
-                    <span>Mahlgrad</span>
-                    <small id="grind-grinder-hint">DF54</small>
-                  </label>
-                  <div class="stepper">
-                    <button type="button" class="step-btn" data-grind-step="-0.5" aria-label="Feiner">−</button>
-                    <div class="val-unit">
-                      <input type="text" id="shot-grind" class="val-input mono" inputmode="decimal" placeholder="15" required />
-                    </div>
-                    <button type="button" class="step-btn" data-grind-step="0.5" aria-label="Gröber">+</button>
-                  </div>
+              <!-- Tile 3: Mahlgrad (DF54 – primäre Stellschraube) -->
+              <div class="gauge-tile accent-tile">
+                <div class="gauge-head">
+                  <label class="gauge-title" for="shot-grind">Mahlgrad</label>
+                  <span class="gauge-sub" id="grind-grinder-hint">DF54</span>
                 </div>
+                <div class="gauge-value-wrap">
+                  <input type="text" id="shot-grind" class="gauge-input mono" inputmode="decimal" placeholder="15" required />
+                </div>
+                <div class="rocker">
+                  <button type="button" class="rocker-btn" data-grind-step="-0.5" aria-label="Feiner mahlen">−</button>
+                  <button type="button" class="rocker-btn" data-grind-step="0.5" aria-label="Gröber mahlen">+</button>
+                </div>
+              </div>
 
-                <div class="param-row">
-                  <label class="param-label" for="shot-temp">
-                    <span>Temperatur</span>
-                    <small>PID</small>
-                  </label>
-                  <div class="stepper">
-                    <button type="button" class="step-btn" data-step-target="shot-temp" data-step="-0.5" aria-label="Kühler">−</button>
-                    <div class="val-unit">
-                      <input type="number" id="shot-temp" class="val-input mono" step="0.5" min="80" max="102" inputmode="decimal" required />
-                      <span>°C</span>
-                    </div>
-                    <button type="button" class="step-btn" data-step-target="shot-temp" data-step="0.5" aria-label="Heißer">+</button>
-                  </div>
+              <!-- Tile 4: Temperatur (PID) -->
+              <div class="gauge-tile">
+                <div class="gauge-head">
+                  <label class="gauge-title" for="shot-temp">Temperatur</label>
+                  <span class="gauge-sub">PID</span>
+                </div>
+                <div class="gauge-value-wrap">
+                  <input type="number" id="shot-temp" class="gauge-input mono" step="0.5" min="80" max="102" inputmode="decimal" required />
+                  <span class="gauge-unit mono">°C</span>
+                </div>
+                <div class="rocker">
+                  <button type="button" class="rocker-btn" data-step-target="shot-temp" data-step="-0.5" aria-label="Kühler">−</button>
+                  <button type="button" class="rocker-btn" data-step-target="shot-temp" data-step="0.5" aria-label="Heißer">+</button>
                 </div>
               </div>
             </div>
           </div>
 
-          <!-- Block 3: Geschmack & Bewertung -->
+          <!-- 3. Geschmack & Auswertung -->
           <div class="section-block">
             <div class="section-head">
-              <span class="section-label">Geschmack</span>
-              <span class="taste-status" id="taste-readout-pill">Neutral</span>
+              <span class="section-label">Tasting &amp; Bewertung</span>
+              <span class="taste-status" id="taste-readout-pill">Ausgewogen</span>
             </div>
 
             <div class="surface surface-pad taste-stack">
-              <!-- Sterne -->
               <div class="stars-picker" id="shot-stars-group" role="radiogroup" aria-label="1 bis 5 Sterne">
                 <button type="button" class="star-btn" data-star="1" aria-label="1 Stern">★</button>
                 <button type="button" class="star-btn" data-star="2" aria-label="2 Sterne">★</button>
@@ -213,7 +247,6 @@
                 <button type="button" class="star-btn" data-star="5" aria-label="5 Sterne">★</button>
               </div>
 
-              <!-- Sauer - Neutral - Bitter -->
               <div class="slider-group">
                 <div class="slider-box">
                   <span class="slider-mid-line" aria-hidden="true"></span>
@@ -234,7 +267,7 @@
                 </div>
               </div>
 
-              <!-- Optionale 1-Tap Beobachtungen für deutlich präzisere KI -->
+              <!-- Optionale 1-Tap Beobachtungen -->
               <div class="symptom-row" id="shot-symptom-chips">
                 <button type="button" class="symptom-chip" data-symptom="Channeling / Spritzt">Spritzt / Channeling</button>
                 <button type="button" class="symptom-chip" data-symptom="Wässrig / Dünn">Wässrig</button>
@@ -242,17 +275,16 @@
                 <button type="button" class="symptom-chip" data-symptom="Trocken / Adstringierend">Adstringierend</button>
               </div>
 
-              <!-- Klare Aktionen -->
               <div class="action-stack">
                 <button type="submit" class="btn-primary" id="btn-save-and-analyze">
-                  Speichern &amp; KI-Barista fragen
+                  ✦ Speichern &amp; KI-Barista fragen
                 </button>
                 <div class="secondary-actions">
                   <button type="button" class="btn-ghost" id="btn-save-shot-only">
                     Nur speichern
                   </button>
                   <button type="button" class="btn-ref" id="btn-save-reference-recipe" disabled>
-                    ★ Als Referenz
+                    ★ Referenz (5★)
                   </button>
                 </div>
               </div>
@@ -263,7 +295,7 @@
         <!-- Dezenter globaler Verlauf -->
         <details class="history-disclosure">
           <summary>
-            <span>Letzte Bezüge (alle Bohnen)</span>
+            <span>Alle letzten Bezüge</span>
             <span class="mono muted-sm" id="shots-count-label">0</span>
           </summary>
           <div id="shots-history-list" class="history-list"></div>
@@ -271,13 +303,13 @@
       </section>
 
       <!-- ========================================================= -->
-      <!-- TAB 2: BOHNEN (Übersicht + Detailansicht mit Ranking!)    -->
+      <!-- TAB 2: BOHNEN (Kaffeebar + Detail mit Kurve & Ranking)    -->
       <!-- ========================================================= -->
       <section class="view" id="panel-beans">
 
-        <!-- 2A: BOHNEN-ÜBERSICHT -->
+        <!-- 2A: ÜBERSICHT -->
         <div id="beans-overview" class="view-stack">
-          <!-- Ruhige Kalibrierungs-Leiste -->
+          <!-- Kompakte Kalibrierungs-Leiste -->
           <div class="calib-strip" id="calib-box">
             <div class="row-split">
               <div class="calib-title-row">
@@ -295,14 +327,13 @@
             <div id="calib-learned-tags" class="tags-row hidden"></div>
           </div>
 
-          <!-- Zwei klare Buttons -->
           <div class="two-buttons">
             <label class="btn-primary" for="bean-camera-input">
               📷 Etikett scannen
               <input type="file" id="bean-camera-input" accept="image/*" hidden />
             </label>
             <button type="button" class="btn-secondary" id="btn-toggle-bean-form">
-              + Manuell
+              + Neue Bohne
             </button>
           </div>
 
@@ -346,6 +377,21 @@
               </div>
             </div>
 
+            <!-- Feature #2: Packungsgröße / Grammzähler -->
+            <div class="input-block">
+              <div class="row-split">
+                <label for="bean-bag-weight">Packungsgröße (Bestandstracking)</label>
+                <span class="mono muted-sm" id="bean-bag-shots-hint">~13 Bezüge</span>
+              </div>
+              <div class="bag-presets" id="bean-bag-presets">
+                <button type="button" class="bag-chip active" data-bag-weight="250">250g</button>
+                <button type="button" class="bag-chip" data-bag-weight="500">500g</button>
+                <button type="button" class="bag-chip" data-bag-weight="1000">1 kg</button>
+                <button type="button" class="bag-chip" data-bag-weight="0">Ohne</button>
+              </div>
+              <input type="hidden" id="bean-bag-weight" value="250" />
+            </div>
+
             <div class="input-block">
               <label for="bean-flavor-notes">Geschmacksnoten</label>
               <input type="text" id="bean-flavor-notes" class="text-input" placeholder="z. B. Schokoladig, Nussig, Karamell" />
@@ -384,25 +430,26 @@
             <button type="submit" class="btn-primary" id="btn-submit-bean">Bohne speichern</button>
           </form>
 
-          <!-- Aufgeräumte, antippbare Bohnenliste -->
+          <!-- Bohnenliste -->
           <div class="section-block">
             <div class="section-head">
-              <span class="section-label">Deine Kaffees · Antippen für Ranking</span>
+              <span class="section-label">Deine Kaffeebar · Antippen für Ranking &amp; Kurve</span>
             </div>
             <div id="beans-list" class="bean-list-stack"></div>
           </div>
         </div>
 
-        <!-- 2B: BOHNEN-DETAILANSICHT (Gerankte Extraktionen!) -->
+        <!-- 2B: BOHNEN-DETAILANSICHT (Bestand + Dial-In-Kurve + Ranking!) -->
         <div id="bean-detail-view" class="view-stack hidden">
           <div class="detail-nav">
-            <button type="button" class="back-btn" id="btn-back-to-beans">← Alle Bohnen</button>
+            <button type="button" class="back-btn" id="btn-back-to-beans">← Bohnen</button>
             <button type="button" class="text-btn" id="btn-detail-edit-bean">Bearbeiten</button>
           </div>
 
-          <!-- Bohnen-Header -->
+          <!-- Bohnen-Hero -->
           <div class="surface surface-pad detail-hero">
             <div class="detail-hero-top">
+              <div id="detail-bean-avatar" class="bean-avatar hidden"></div>
               <img id="detail-bean-thumb" class="bean-thumb hidden" alt="" />
               <div class="detail-hero-meta">
                 <p class="detail-roaster" id="detail-bean-roaster"></p>
@@ -410,13 +457,44 @@
                 <div class="detail-meta-pills" id="detail-bean-meta"></div>
               </div>
             </div>
+
             <div id="detail-bean-notes" class="tags-row hidden"></div>
+
+            <!-- Feature #2: Bestandskarte in der Detailansicht -->
+            <div id="detail-stock-box" class="detail-stock-box">
+              <div class="row-split">
+                <div>
+                  <span class="eyebrow">Vorrat</span>
+                  <div class="detail-stock-val mono" id="detail-stock-label">250g / 250g · ~13 Bezüge</div>
+                </div>
+                <button type="button" class="pill-btn" id="btn-detail-refill-bean">+ Neue Packung</button>
+              </div>
+              <div class="stock-track large">
+                <div class="stock-fill" id="detail-stock-fill" style="width: 100%"></div>
+              </div>
+            </div>
+
             <button type="button" class="btn-primary" id="btn-detail-brew-bean">
-              Diese Bohne brühen
+              ☕ Diese Bohne brühen
             </button>
           </div>
 
-          <!-- Gerankte Extraktionen dieser Bohne -->
+          <!-- Feature #3: Mahlgrad- & Zeit-Verlaufskurve (SVG) -->
+          <div class="section-block hidden" id="detail-chart-section">
+            <div class="section-head">
+              <span class="section-label">Dial-In Verlauf (Mahlgrad &amp; Zeit)</span>
+              <span class="chart-legend">
+                <i class="leg-dot copper"></i>MG
+                <i class="leg-dot mint"></i>Zeit
+              </span>
+            </div>
+            <div class="surface surface-pad chart-card">
+              <div id="detail-dialin-chart"></div>
+              <p class="chart-caption muted-sm" id="detail-chart-caption"></p>
+            </div>
+          </div>
+
+          <!-- Gerankte Extraktionen -->
           <div class="section-block">
             <div class="section-head">
               <span class="section-label" id="detail-shots-heading">Extraktionen</span>
@@ -455,7 +533,6 @@
             </div>
           </div>
 
-          <!-- Löschen ganz unten -->
           <div class="detail-danger-zone">
             <button type="button" class="danger-link" id="btn-detail-delete-bean">
               Bohne löschen
@@ -465,10 +542,42 @@
       </section>
 
       <!-- ========================================================= -->
-      <!-- TAB 3: SETUP (KI, Geräte & Backup klar strukturiert)      -->
+      <!-- TAB 3: SETUP (Wartung, KI, Equipment & Datensicherung)    -->
       <!-- ========================================================= -->
       <section class="view" id="panel-equipment">
-        <!-- 1. KI-Verbindung -->
+
+        <!-- Feature #5: Bezzera E61 Wartung & Rückspülen -->
+        <div class="section-block">
+          <div class="section-head">
+            <span class="section-label">Maschinenpflege · E61 Rückspülen</span>
+            <span class="mono muted-sm" id="maint-total-shots">0 Bezüge gesamt</span>
+          </div>
+          <div class="surface surface-pad maint-card">
+            <div class="row-split">
+              <div>
+                <div class="maint-big mono" id="maint-counter-text">0 / 30</div>
+                <div class="muted-sm" id="maint-last-text">Noch kein Rückspülen dokumentiert</div>
+              </div>
+              <button type="button" class="btn-apply maint-reset-btn" id="btn-maint-backflush">
+                ✓ Rückgespült
+              </button>
+            </div>
+            <div class="stock-track large">
+              <div class="stock-fill" id="maint-progress-fill" style="width: 0%"></div>
+            </div>
+            <div class="row-split" style="margin-top: 4px;">
+              <span class="muted-sm">Erinnerung alle</span>
+              <div class="bag-presets compact" id="maint-interval-presets">
+                <button type="button" class="bag-chip" data-maint-interval="20">20</button>
+                <button type="button" class="bag-chip active" data-maint-interval="30">30</button>
+                <button type="button" class="bag-chip" data-maint-interval="40">40</button>
+                <button type="button" class="bag-chip" data-maint-interval="50">50</button>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- KI-Verbindung -->
         <div class="section-block">
           <div class="section-head">
             <span class="section-label">KI-Barista · Google Gemini</span>
@@ -477,7 +586,7 @@
             <p class="muted-sm">
               Kostenloser Schlüssel aus dem
               <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer">Google AI Studio</a>.
-              Wird sicher lokal auf deinem Gerät gespeichert.
+              Wird lokal auf deinem Gerät gespeichert.
             </p>
             <div class="input-block">
               <label for="input-gemini-key">Gemini API-Key</label>
@@ -509,7 +618,7 @@
           </div>
         </div>
 
-        <!-- 2. Geräte -->
+        <!-- Equipment -->
         <div class="section-block">
           <div class="section-head">
             <span class="section-label">Equipment</span>
@@ -550,14 +659,14 @@
           </div>
         </div>
 
-        <!-- 3. Datensicherung -->
+        <!-- Datensicherung -->
         <div class="section-block">
           <div class="section-head">
             <span class="section-label">Datensicherung</span>
           </div>
           <div class="surface surface-pad form-stack">
             <p class="muted-sm">
-              Sichere alle Bohnen, Bewertungen, Bezüge und Geräte als JSON-Datei oder spiele ein Backup ein.
+              Daten werden jetzt doppelt (LocalStorage &amp; IndexedDB) gesichert. Tipp fürs iPhone: Über „Teilen → Zum Home-Bildschirm“ speichert Safari deine Bezüge dauerhaft ohne 7-Tage-Löschung.
             </p>
             <div class="two-buttons">
               <button type="button" class="btn-secondary" id="btn-export-backup">
@@ -573,36 +682,38 @@
       </section>
     </main>
 
-    <!-- Minimalistische untere Navigation mit klaren Icons -->
-    <nav class="tab-bar" aria-label="Hauptmenü">
-      <button type="button" class="tab-btn active" data-tab="shot">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M5 10h11v4a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5v-4Z"/>
-          <path d="M16 11h2a2.5 2.5 0 0 1 0 5h-2"/>
-          <path d="M7 6c0-1 .8-1.5.8-2.5M11 6c0-1 .8-1.5.8-2.5"/>
-        </svg>
-        <span>Brühen</span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="beans">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <ellipse cx="12" cy="12" rx="7" ry="9" transform="rotate(-24 12 12)"/>
-          <path d="M8.5 5.2c3.2 4.2 3.8 9.4 7 13.6"/>
-        </svg>
-        <span>Bohnen <i class="tab-dot hidden" id="nav-beans-calib-dot"></i></span>
-      </button>
-      <button type="button" class="tab-btn" data-tab="equipment">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="12" r="3"/>
-          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
-        </svg>
-        <span>Setup</span>
-      </button>
-    </nav>
+    <!-- Schwebendes Glass-Dock unten -->
+    <div class="dock-wrap">
+      <nav class="tab-bar" aria-label="Hauptmenü">
+        <button type="button" class="tab-btn active" data-tab="shot">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M5 10h11v4a5 5 0 0 1-5 5h-1a5 5 0 0 1-5-5v-4Z"/>
+            <path d="M16 11h2a2.5 2.5 0 0 1 0 5h-2"/>
+            <path d="M7 6c0-1 .8-1.5.8-2.5M11 6c0-1 .8-1.5.8-2.5"/>
+          </svg>
+          <span>Brühen</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="beans">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <ellipse cx="12" cy="12" rx="7" ry="9" transform="rotate(-24 12 12)"/>
+            <path d="M8.5 5.2c3.2 4.2 3.8 9.4 7 13.6"/>
+          </svg>
+          <span>Bohnen <i class="tab-dot hidden" id="nav-beans-calib-dot"></i></span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="equipment">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/>
+          </svg>
+          <span>Setup <i class="tab-dot red hidden" id="nav-setup-maint-dot"></i></span>
+        </button>
+      </nav>
+    </div>
   </div>
 
   <div id="toast-container" class="toast-stack" aria-live="polite"></div>
 
-  <script src="./standalone-engine.js?v=5" defer></script>
-  <script src="./app.js?v=5" defer></script>
+  <script src="./standalone-engine.js?v=6" defer></script>
+  <script src="./app.js?v=6" defer></script>
 </body>
 </html>

@@ -78,11 +78,19 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
   assert.equal(boot1.activeEquipment.grinder.name, 'DF54');
   assert.equal(boot1.calibration.statusText, 'Kalibrierung läuft...');
 
-  // Bohne + 3 Bewertungen
+  // Bohne + 3 Bewertungen + 250g Bestand (Feature #2)
   const created = await engine.request('/api/beans', {
     method: 'POST',
-    body: { roaster: '19grams', name: 'Wild at Heart', flavor_notes: 'Schokoladig, Nussig', rating: 9 },
+    body: {
+      roaster: '19grams',
+      name: 'Wild at Heart',
+      flavor_notes: 'Schokoladig, Nussig',
+      rating: 9,
+      bag_weight_g: 250,
+    },
   });
+  assert.equal(created.bean.bag_weight_g, 250);
+  assert.equal(created.bean.remaining_g, 250);
   assert.equal(created.calibration.totalRatings, 1);
   assert.equal(created.calibration.statusText, 'Kalibrierung läuft...');
 
@@ -154,6 +162,25 @@ test('GitHub Pages Standalone Engine: Geräte, Kalibrierung, 18g Shots & Referen
   const boot3 = await engine.request('/api/bootstrap', { method: 'GET' });
   assert.equal(boot3.beans[0].best_shot.stars, 5);
   assert.equal(boot3.beans[0].best_shot.grind_setting, '14.5');
+  // Feature #2: 250g - 18.2g - 18g = 213.8g
+  assert.equal(boot3.beans[0].remaining_g, 213.8);
+  // Feature #5: 2 Bezüge seit Rückspülen
+  assert.equal(boot3.maintenance.shotsSinceBackflush, 2);
+
+  // Feature #2: Refill auf 250g
+  const refilled = await engine.request(`/api/beans/${created.bean.id}/refill`, {
+    method: 'POST',
+    body: { bag_weight_g: 250 },
+  });
+  assert.equal(refilled.bean.remaining_g, 250);
+
+  // Feature #5: Rückspülen zurücksetzen
+  const maint = await engine.request('/api/maintenance/backflush', {
+    method: 'POST',
+    body: { reset: true, interval: 20 },
+  });
+  assert.equal(maint.maintenance.shotsSinceBackflush, 0);
+  assert.equal(maint.maintenance.interval, 20);
 
   // KI-Barista Aufruf
   const ai = await engine.request('/api/ai/barista', {

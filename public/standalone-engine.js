@@ -5,6 +5,8 @@
  */
 (() => {
   const STORAGE_KEY = 'crema_app_db_v1';
+  const IDB_NAME = 'crema_backup_idb';
+  const IDB_STORE = 'kv';
   const DEFAULT_MODEL = 'gemini-3-flash-preview';
   const LIVE_SMART_MODELS = [
     'gemini-3-flash-preview',
@@ -15,6 +17,84 @@
 
   let lastWorkingModel = null;
   let lastWorkingAt = 0;
+
+  // Dauerhaften Browser-Speicher anfragen (schützt vor Safari/Chrome Bereinigung)
+  try {
+    if (typeof navigator !== 'undefined' && navigator.storage && navigator.storage.persist) {
+      navigator.storage.persist().catch(() => {});
+    }
+  } catch {
+    // ignore
+  }
+
+  function openIdb() {
+    return new Promise((resolve, reject) => {
+      if (typeof indexedDB === 'undefined') return resolve(null);
+      try {
+        const req = indexedDB.open(IDB_NAME, 1);
+        req.onupgradeneeded = () => {
+          const db = req.result;
+          if (!db.objectStoreNames.contains(IDB_STORE)) {
+            db.createObjectStore(IDB_STORE);
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => resolve(null);
+      } catch (e) {
+        reject(e);
+      }
+    });
+  }
+
+  async function mirrorToIdb(serialized) {
+    try {
+      const db = await openIdb();
+      if (!db) return;
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).put(serialized, STORAGE_KEY);
+    } catch {
+      // ignore idb issues
+    }
+  }
+
+  async function restoreFromIdbIfNeeded() {
+    try {
+      const existingRaw = localStorage.getItem(STORAGE_KEY);
+      if (existingRaw) {
+        try {
+          const parsed = JSON.parse(existingRaw);
+          if (
+            (Array.isArray(parsed.beans) && parsed.beans.length > 0) ||
+            (Array.isArray(parsed.shots) && parsed.shots.length > 0) ||
+            (parsed.settings && parsed.settings.gemini_api_key)
+          ) {
+            return;
+          }
+        } catch {
+          // fall through to idb check
+        }
+      }
+      const db = await openIdb();
+      if (!db) return;
+      const recovered = await new Promise((resolve) => {
+        try {
+          const tx = db.transaction(IDB_STORE, 'readonly');
+          const req = tx.objectStore(IDB_STORE).get(STORAGE_KEY);
+          req.onsuccess = () => resolve(req.result || null);
+          req.onerror = () => resolve(null);
+        } catch {
+          resolve(null);
+        }
+      });
+      if (typeof recovered === 'string' && recovered.length > 20) {
+        localStorage.setItem(STORAGE_KEY, recovered);
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  const storageReadyPromise = restoreFromIdbIfNeeded();
 
   // One-Tap Hash-Import (#setupKey=...) für mühelose Einrichtung auf dem Smartphone
   try {
@@ -38,6 +118,9 @@
       settings: {
         gemini_api_key: '',
         gemini_model: DEFAULT_MODEL,
+        backflush_interval: 30,
+        shots_since_backflush: 0,
+        last_backflush_at: null,
       },
       equipment: [
         {
@@ -94,20 +177,54 @@
       if (!Array.isArray(parsed.bean_ratings)) parsed.bean_ratings = [];
       if (!Array.isArray(parsed.shots)) parsed.shots = [];
       if (!parsed.settings) {
-        parsed.settings = { gemini_api_key: '', gemini_model: DEFAULT_MODEL };
+        parsed.settings = {
+          gemini_api_key: '',
+          gemini_model: DEFAULT_MODEL,
+          backflush_interval: 30,
+          shots_since_backflush: 0,
+          last_backflush_at: null,
+        };
       }
       if (!parsed.settings.gemini_model || parsed.settings.gemini_model.startsWith('gemini-2.')) {
         parsed.settings.gemini_model = DEFAULT_MODEL;
       }
+      if (!parsed.settings.backflush_interval) {
+        parsed.settings.backflush_interval = 30;
+      }
+      if (parsed.settings.shots_since_backflush === undefined) {
+        parsed.settings.shots_since_backflush = 0;
+      }
       recomputeNextIds(parsed);
       return parsed;
     } catch {
+      try {
+        const broken = localStorage.getItem(STORAGE_KEY);
+        if (broken) localStorage.setItem(`${STORAGE_KEY}_recovery`, broken);
+      } catch {
+        // ignore
+      }
       return createInitialStore();
     }
   }
 
   function saveStore(store) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(store));
+    const serialized = JSON.stringify(store);
+    localStorage.setItem(STORAGE_KEY, serialized);
+    mirrorToIdb(serialized);
+  }
+
+  function getMaintenanceStatus(store) {
+    const interval = Math.max(5, Math.min(200, Number(store.settings?.backflush_interval || 30)));
+    const shotsSinceBackflush = Math.max(0, Number(store.settings?.shots_since_backflush || 0));
+    const lastBackflushAt = store.settings?.last_backflush_at || null;
+    const totalShots = Array.isArray(store.shots) ? store.shots.length : 0;
+    return {
+      interval,
+      shotsSinceBackflush,
+      lastBackflushAt,
+      totalShots,
+      due: shotsSinceBackflush >= interval,
+    };
   }
 
   function getActiveEquipment(store) {
@@ -143,12 +260,19 @@
         : bean.rating ?? null;
     const beanShots = store.shots.filter((s) => s.bean_id === bean.id);
     const bestShot = beanShots.length > 0 ? rankShotsByTaste(beanShots)[0] : null;
+    const latestShot =
+      beanShots.length > 0 ? [...beanShots].sort((a, b) => Number(b.id) - Number(a.id))[0] : null;
     return {
       ...bean,
+      bag_weight_g:
+        bean.bag_weight_g !== undefined && bean.bag_weight_g !== null ? Number(bean.bag_weight_g) : null,
+      remaining_g:
+        bean.remaining_g !== undefined && bean.remaining_g !== null ? Number(bean.remaining_g) : null,
       rating_count: ratings.length,
       avg_rating: avg,
       shot_count: beanShots.length,
       best_shot: bestShot ? { ...bestShot } : null,
+      latest_shot: latestShot ? { ...latestShot } : null,
       ratings: ratings.slice(0, 10),
     };
   }
@@ -531,12 +655,14 @@
       calibration: getCalibrationStatus(store),
       latestShot: shots[0] || null,
       recentShots: shots,
+      maintenance: getMaintenanceStatus(store),
       aiStatus: buildAiStatus(store),
     };
   }
 
   // --- Route Handler for Standalone Mode ---
   async function handleStandaloneRequest(rawUrl, options = {}) {
+    await storageReadyPromise;
     const method = (options.method || 'GET').toUpperCase();
     const [url, queryStr] = String(rawUrl).split('?');
     const query = new URLSearchParams(queryStr || '');
@@ -548,6 +674,20 @@
 
     if (url === '/api/bootstrap' && method === 'GET') {
       return buildBootstrapPayload(store);
+    }
+
+    // E61 Wartung & Rückspülen (Feature #5)
+    if (url === '/api/maintenance/backflush' && method === 'POST') {
+      if (body.interval !== undefined && Number(body.interval) >= 5 && Number(body.interval) <= 200) {
+        store.settings.backflush_interval = Math.round(Number(body.interval));
+      }
+      const shouldReset = body.reset !== undefined ? Boolean(body.reset) : body.interval === undefined;
+      if (shouldReset) {
+        store.settings.shots_since_backflush = 0;
+        store.settings.last_backflush_at = new Date().toISOString();
+      }
+      saveStore(store);
+      return { ok: true, maintenance: getMaintenanceStatus(store) };
     }
 
     // Backup Export & Import
@@ -699,6 +839,15 @@
     }
 
     if (url === '/api/beans' && method === 'POST') {
+      const bagWeight =
+        body.bag_weight_g !== undefined && body.bag_weight_g !== null && body.bag_weight_g !== '' && Number(body.bag_weight_g) > 0
+          ? Number(body.bag_weight_g)
+          : null;
+      const remaining =
+        body.remaining_g !== undefined && body.remaining_g !== null && body.remaining_g !== ''
+          ? Math.max(0, Number(body.remaining_g))
+          : bagWeight;
+
       const bean = {
         id: store.nextIds.beans++,
         roaster: String(body.roaster || 'Unbekannter Röster').trim(),
@@ -711,6 +860,8 @@
         ai_recipe_tips: String(body.ai_recipe_tips || '').trim(),
         rating: body.rating ? Number(body.rating) : null,
         image_data: String(body.image_data || ''),
+        bag_weight_g: bagWeight,
+        remaining_g: remaining,
         ref_in_g: null,
         ref_out_g: null,
         ref_time_s: null,
@@ -767,6 +918,26 @@
       return { bean: enrichBean(store, bean), beans: listBeans(store) };
     }
 
+    const beanRefillMatch = url.match(/^\/api\/beans\/(\d+)\/refill$/);
+    if (beanRefillMatch && method === 'POST') {
+      const beanId = Number(beanRefillMatch[1]);
+      const bean = store.beans.find((b) => b.id === beanId);
+      if (!bean) throw new Error('Bohne nicht gefunden.');
+      const weight =
+        body.bag_weight_g && Number(body.bag_weight_g) > 0
+          ? Number(body.bag_weight_g)
+          : bean.bag_weight_g && Number(bean.bag_weight_g) > 0
+          ? Number(bean.bag_weight_g)
+          : 250;
+      bean.bag_weight_g = weight;
+      bean.remaining_g = weight;
+      if (body.roast_date !== undefined) {
+        bean.roast_date = String(body.roast_date);
+      }
+      saveStore(store);
+      return { bean: enrichBean(store, bean), beans: listBeans(store) };
+    }
+
     const beanIdMatch = url.match(/^\/api\/beans\/(\d+)$/);
     if (beanIdMatch && method === 'PUT') {
       const beanId = Number(beanIdMatch[1]);
@@ -785,6 +956,24 @@
         ].forEach((k) => {
           if (body[k] !== undefined) bean[k] = String(body[k]);
         });
+        if (body.bag_weight_g !== undefined) {
+          const w =
+            body.bag_weight_g !== null && body.bag_weight_g !== '' && Number(body.bag_weight_g) > 0
+              ? Number(body.bag_weight_g)
+              : null;
+          bean.bag_weight_g = w;
+          if (w !== null && (bean.remaining_g === null || bean.remaining_g === undefined)) {
+            bean.remaining_g = w;
+          } else if (w === null) {
+            bean.remaining_g = null;
+          }
+        }
+        if (body.remaining_g !== undefined) {
+          bean.remaining_g =
+            body.remaining_g !== null && body.remaining_g !== ''
+              ? Math.max(0, Number(body.remaining_g))
+              : null;
+        }
         saveStore(store);
       }
       return {
@@ -836,6 +1025,22 @@
         created_at: new Date().toISOString(),
       };
       store.shots.push(shot);
+
+      // Feature #2: Bestand (remaining_g) automatisch um Dosis (in_g) reduzieren
+      if (shot.bean_id) {
+        const b = store.beans.find((x) => x.id === shot.bean_id);
+        if (b && (b.remaining_g !== null && b.remaining_g !== undefined || (b.bag_weight_g && b.bag_weight_g > 0))) {
+          const curRem =
+            b.remaining_g !== null && b.remaining_g !== undefined
+              ? Number(b.remaining_g)
+              : Number(b.bag_weight_g);
+          b.remaining_g = Math.max(0, Number((curRem - shot.in_g).toFixed(1)));
+        }
+      }
+
+      // Feature #5: Rückspül-Zähler erhöhen
+      store.settings.shots_since_backflush = Number(store.settings.shots_since_backflush || 0) + 1;
+
       saveStore(store);
       const recentShots = listShots(store, { limit: 30 });
       return {
@@ -843,6 +1048,7 @@
         latestShot: recentShots[0] || null,
         recentShots,
         beans: listBeans(store),
+        maintenance: getMaintenanceStatus(store),
       };
     }
 
@@ -857,6 +1063,7 @@
         latestShot: recentShots[0] || null,
         recentShots,
         beans: listBeans(store),
+        maintenance: getMaintenanceStatus(store),
       };
     }
 

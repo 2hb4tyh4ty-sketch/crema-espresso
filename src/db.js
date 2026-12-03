@@ -81,6 +81,15 @@ function createDatabase(customDbPath) {
     );
   `);
 
+  // Safe additive column migrations for bag stock tracking (Feature #2)
+  const beanCols = db.prepare('PRAGMA table_info(beans)').all().map((c) => c.name);
+  if (!beanCols.includes('bag_weight_g')) {
+    db.exec('ALTER TABLE beans ADD COLUMN bag_weight_g REAL DEFAULT NULL;');
+  }
+  if (!beanCols.includes('remaining_g')) {
+    db.exec('ALTER TABLE beans ADD COLUMN remaining_g REAL DEFAULT NULL;');
+  }
+
   // Seed initial default equipment if none exist yet:
   // Bezzera Luce S PID (Maschine) & DF54 (Mühle)
   const equipmentCount = db.prepare('SELECT COUNT(*) AS count FROM equipment').get().count;
@@ -265,12 +274,22 @@ function createDatabase(customDbPath) {
         LIMIT 1
       `)
       .get(bean.id);
+    const latestShotRow = db
+      .prepare(`
+        SELECT id, in_g, out_g, time_s, temp_c, grind_setting, stars, taste_slider, notes, created_at
+        FROM shots
+        WHERE bean_id = ?
+        ORDER BY id DESC
+        LIMIT 1
+      `)
+      .get(bean.id);
     return {
       ...bean,
       rating_count: stats.rating_count || 0,
       avg_rating: stats.avg_rating !== null ? stats.avg_rating : bean.rating,
       shot_count: shotCount || 0,
       best_shot: normalizeRow(bestShotRow),
+      latest_shot: normalizeRow(latestShotRow),
       ratings,
     };
   }
@@ -318,15 +337,27 @@ function createDatabase(customDbPath) {
       ai_recipe_tips = '',
       rating = null,
       image_data = '',
+      bag_weight_g = null,
+      remaining_g = null,
     } = data;
+
+    const bagWeight =
+      bag_weight_g !== null && bag_weight_g !== '' && bag_weight_g !== undefined && Number(bag_weight_g) > 0
+        ? Number(bag_weight_g)
+        : null;
+    const remWeight =
+      remaining_g !== null && remaining_g !== '' && remaining_g !== undefined
+        ? Math.max(0, Number(remaining_g))
+        : bagWeight;
 
     const res = db
       .prepare(`
         INSERT INTO beans (
           roaster, name, roast_date, expiry_date, flavor_notes,
-          roast_level, origin, ai_recipe_tips, rating, image_data
+          roast_level, origin, ai_recipe_tips, rating, image_data,
+          bag_weight_g, remaining_g
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `)
       .run(
         String(roaster).trim(),
@@ -338,7 +369,9 @@ function createDatabase(customDbPath) {
         String(origin || '').trim(),
         String(ai_recipe_tips || '').trim(),
         rating !== null && rating !== '' && rating !== undefined ? Number(rating) : null,
-        String(image_data || '')
+        String(image_data || ''),
+        bagWeight,
+        remWeight
       );
 
     const beanId = res.lastInsertRowid;
@@ -353,6 +386,22 @@ function createDatabase(customDbPath) {
     const current = normalizeRow(db.prepare('SELECT * FROM beans WHERE id = ?').get(id));
     if (!current) return null;
 
+    const nextBagWeight =
+      data.bag_weight_g !== undefined
+        ? data.bag_weight_g !== null && data.bag_weight_g !== '' && Number(data.bag_weight_g) > 0
+          ? Number(data.bag_weight_g)
+          : null
+        : current.bag_weight_g;
+    let nextRemaining =
+      data.remaining_g !== undefined
+        ? data.remaining_g !== null && data.remaining_g !== ''
+          ? Math.max(0, Number(data.remaining_g))
+          : null
+        : current.remaining_g;
+    if (nextBagWeight !== null && nextRemaining === null && data.bag_weight_g !== undefined) {
+      nextRemaining = nextBagWeight;
+    }
+
     db.prepare(`
       UPDATE beans
       SET roaster = ?,
@@ -364,6 +413,8 @@ function createDatabase(customDbPath) {
           origin = ?,
           ai_recipe_tips = ?,
           image_data = ?,
+          bag_weight_g = ?,
+          remaining_g = ?,
           updated_at = datetime('now')
       WHERE id = ?
     `).run(
@@ -376,6 +427,8 @@ function createDatabase(customDbPath) {
       data.origin !== undefined ? String(data.origin).trim() : current.origin,
       data.ai_recipe_tips !== undefined ? String(data.ai_recipe_tips).trim() : current.ai_recipe_tips,
       data.image_data !== undefined ? String(data.image_data) : current.image_data,
+      nextBagWeight,
+      nextRemaining,
       id
     );
 
@@ -384,6 +437,26 @@ function createDatabase(customDbPath) {
     }
 
     return getBean(id);
+  }
+
+  function refillBean(beanId, { bag_weight_g, roast_date } = {}) {
+    const current = normalizeRow(db.prepare('SELECT * FROM beans WHERE id = ?').get(beanId));
+    if (!current) return null;
+    const weight =
+      bag_weight_g && Number(bag_weight_g) > 0
+        ? Number(bag_weight_g)
+        : current.bag_weight_g && Number(current.bag_weight_g) > 0
+        ? Number(current.bag_weight_g)
+        : 250;
+    db.prepare(`
+      UPDATE beans
+      SET bag_weight_g = ?,
+          remaining_g = ?,
+          roast_date = ?,
+          updated_at = datetime('now')
+      WHERE id = ?
+    `).run(weight, weight, roast_date !== undefined ? String(roast_date) : current.roast_date, beanId);
+    return getBean(beanId);
   }
 
   function saveBeanReferenceRecipe(beanId, { in_g, out_g, time_s, temp_c, grind_setting }) {
@@ -598,7 +671,50 @@ function createDatabase(customDbPath) {
         data.ai_suggested ? JSON.stringify(data.ai_suggested) : ''
       );
 
+    // Feature #2: Automatisch Bohnen-Bestand (remaining_g) um Dosis (in_g) reduzieren
+    if (beanId) {
+      const bRow = db.prepare('SELECT bag_weight_g, remaining_g FROM beans WHERE id = ?').get(beanId);
+      if (bRow && (bRow.remaining_g !== null || (bRow.bag_weight_g !== null && bRow.bag_weight_g > 0))) {
+        const curRem = bRow.remaining_g !== null ? Number(bRow.remaining_g) : Number(bRow.bag_weight_g);
+        const nextRem = Math.max(0, Number((curRem - Number(data.in_g)).toFixed(1)));
+        db.prepare('UPDATE beans SET remaining_g = ?, updated_at = datetime(\'now\') WHERE id = ?').run(
+          nextRem,
+          beanId
+        );
+      }
+    }
+
+    // Feature #5: Rückspül-Zähler für E61 Wartung erhöhen
+    const curSince = Number(getSetting('shots_since_backflush') || 0);
+    setSetting('shots_since_backflush', String(curSince + 1));
+
     return getShot(res.lastInsertRowid);
+  }
+
+  // --- Feature #5: E61 Wartung & Rückspülen ---
+  function getMaintenanceStatus() {
+    const interval = Math.max(5, Math.min(200, Number(getSetting('backflush_interval') || 30)));
+    const shotsSinceBackflush = Math.max(0, Number(getSetting('shots_since_backflush') || 0));
+    const lastBackflushAt = getSetting('last_backflush_at') || null;
+    const totalShots = db.prepare('SELECT COUNT(*) AS count FROM shots').get().count;
+    return {
+      interval,
+      shotsSinceBackflush,
+      lastBackflushAt,
+      totalShots,
+      due: shotsSinceBackflush >= interval,
+    };
+  }
+
+  function updateMaintenance({ reset = false, interval } = {}) {
+    if (interval !== undefined && Number(interval) >= 5 && Number(interval) <= 200) {
+      setSetting('backflush_interval', String(Math.round(Number(interval))));
+    }
+    if (reset) {
+      setSetting('shots_since_backflush', '0');
+      setSetting('last_backflush_at', new Date().toISOString());
+    }
+    return getMaintenanceStatus();
   }
 
   function updateShotAiFeedback(id, { ai_diagnosis, ai_command, ai_suggested }) {
@@ -676,9 +792,10 @@ function createDatabase(customDbPath) {
           INSERT INTO beans (
             id, roaster, name, roast_date, expiry_date, flavor_notes,
             roast_level, origin, ai_recipe_tips, rating, image_data,
+            bag_weight_g, remaining_g,
             ref_in_g, ref_out_g, ref_time_s, ref_temp_c, ref_grind
           )
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `);
         for (const b of incoming.beans) {
           insBean.run(
@@ -693,6 +810,8 @@ function createDatabase(customDbPath) {
             String(b.ai_recipe_tips || ''),
             b.rating !== null && b.rating !== undefined ? Number(b.rating) : null,
             String(b.image_data || ''),
+            b.bag_weight_g !== null && b.bag_weight_g !== undefined ? Number(b.bag_weight_g) : null,
+            b.remaining_g !== null && b.remaining_g !== undefined ? Number(b.remaining_g) : null,
             b.ref_in_g !== null && b.ref_in_g !== undefined ? Number(b.ref_in_g) : null,
             b.ref_out_g !== null && b.ref_out_g !== undefined ? Number(b.ref_out_g) : null,
             b.ref_time_s !== null && b.ref_time_s !== undefined ? Number(b.ref_time_s) : null,
@@ -779,6 +898,7 @@ function createDatabase(customDbPath) {
     updateBean,
     addBeanRating,
     saveBeanReferenceRecipe,
+    refillBean,
     deleteBean,
     getCalibrationStatus,
     getLatestShot,
@@ -787,6 +907,8 @@ function createDatabase(customDbPath) {
     createShot,
     updateShotAiFeedback,
     deleteShot,
+    getMaintenanceStatus,
+    updateMaintenance,
     exportBackup,
     importBackup,
   };

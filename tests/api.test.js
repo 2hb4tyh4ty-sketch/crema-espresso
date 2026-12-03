@@ -170,12 +170,18 @@ test('Phase 2: Exaktes Vorausfüllen des vorherigen Bezugs, KI-Barista & perfekt
   const srv = await startTestServer();
   t.after(() => srv.close());
 
-  // Bohne anlegen
+  // Bohne anlegen (mit 250g Bestand)
   const beanRes = await reqJson(srv.baseUrl, '/api/beans', {
     method: 'POST',
-    body: { roaster: 'Elbgold', name: 'Nueve', flavor_notes: 'Schokoladig, Haselnuss' },
+    body: {
+      roaster: 'Elbgold',
+      name: 'Nueve',
+      flavor_notes: 'Schokoladig, Haselnuss',
+      bag_weight_g: 250,
+    },
   });
   const beanId = beanRes.data.bean.id;
+  assert.equal(beanRes.data.bean.remaining_g, 250);
 
   // Erster Bezug (16g Sieb, zu sauer)
   const shot1 = await reqJson(srv.baseUrl, '/api/shots', {
@@ -238,6 +244,15 @@ test('Phase 2: Exaktes Vorausfüllen des vorherigen Bezugs, KI-Barista & perfekt
   assert.equal(boot.data.latestShot.grind_setting, '14.25');
   assert.equal(boot.data.beans[0].best_shot.stars, 5);
   assert.equal(boot.data.beans[0].best_shot.grind_setting, '14.25');
+  assert.equal(boot.data.beans[0].remaining_g, 213.7);
+  assert.equal(boot.data.maintenance.shotsSinceBackflush, 2);
+
+  const backflushRes = await reqJson(srv.baseUrl, '/api/maintenance/backflush', {
+    method: 'POST',
+    body: { reset: true },
+  });
+  assert.equal(backflushRes.status, 200);
+  assert.equal(backflushRes.data.maintenance.shotsSinceBackflush, 0);
 
   // "Rezept speichern" darf bei nicht-perfektem Bezug (z. B. 4 Sterne oder saurer Slider) NICHT akzeptiert werden
   const badRef = await reqJson(srv.baseUrl, `/api/beans/${beanId}/reference-recipe`, {

@@ -55,9 +55,20 @@ function createApp(options = {}) {
       beans: repo.listBeans(),
       calibration: repo.getCalibrationStatus(),
       latestShot: repo.getLatestShot(),
-      recentShots: repo.listShots({ limit: 25 }),
+      recentShots: repo.listShots({ limit: 30 }),
+      maintenance: repo.getMaintenanceStatus(),
       aiStatus: buildAiStatus(),
     });
+  });
+
+  // --- Wartung & Rückspülen (Feature #5) ---
+  app.post('/api/maintenance/backflush', (req, res) => {
+    const { reset, interval } = req.body || {};
+    const maintenance = repo.updateMaintenance({
+      reset: reset !== undefined ? Boolean(reset) : interval === undefined,
+      interval,
+    });
+    res.json({ ok: true, maintenance });
   });
 
   // --- Backup Export & Import ---
@@ -75,7 +86,8 @@ function createApp(options = {}) {
         beans: repo.listBeans(),
         calibration: repo.getCalibrationStatus(),
         latestShot: repo.getLatestShot(),
-        recentShots: repo.listShots({ limit: 25 }),
+        recentShots: repo.listShots({ limit: 30 }),
+        maintenance: repo.getMaintenanceStatus(),
         aiStatus: buildAiStatus(),
       });
     } catch (err) {
@@ -305,6 +317,18 @@ function createApp(options = {}) {
     });
   });
 
+  app.post('/api/beans/:id/refill', (req, res) => {
+    const id = Number(req.params.id);
+    const updated = repo.refillBean(id, req.body || {});
+    if (!updated) {
+      return res.status(404).json({ error: 'Bohne nicht gefunden.' });
+    }
+    res.json({
+      bean: updated,
+      beans: repo.listBeans(),
+    });
+  });
+
   app.delete('/api/beans/:id', (req, res) => {
     const ok = repo.deleteBean(Number(req.params.id));
     if (!ok) {
@@ -349,8 +373,9 @@ function createApp(options = {}) {
     res.status(201).json({
       shot,
       latestShot: repo.getLatestShot(),
-      recentShots: repo.listShots({ limit: 25 }),
+      recentShots: repo.listShots({ limit: 30 }),
       beans: repo.listBeans(),
+      maintenance: repo.getMaintenanceStatus(),
     });
   });
 
@@ -362,8 +387,9 @@ function createApp(options = {}) {
     res.json({
       ok: true,
       latestShot: repo.getLatestShot(),
-      recentShots: repo.listShots({ limit: 25 }),
+      recentShots: repo.listShots({ limit: 30 }),
       beans: repo.listBeans(),
+      maintenance: repo.getMaintenanceStatus(),
     });
   });
 
